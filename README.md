@@ -22,57 +22,22 @@ Requirements: Node.js 22+, Python 3.11+, and PowerShell.
 
 Open <http://localhost:5173/>. The API is at <http://localhost:8000/> and its interactive API page is at <http://localhost:8000/docs>.
 
-## Put it on the internet (domain + backend + database)
+## Free public hosting with a free web address
 
-The simplest way to run the existing setup is one small Linux VPS (a rented server) with Docker, plus a domain name. The Docker Compose file starts three parts together: the website, the API, and Caddy, which provides HTTPS. The SQLite database is kept in a persistent Docker volume. You do not need to create a separate database account.
+This repository is prepared for Railway's free plan. Railway can give the app a public `*.up.railway.app` address and a persistent volume for SQLite, so you do not need to buy a domain or create a separate database. The free plan currently includes $5 of monthly usage credit, no credit card requirement, and up to 0.5 GB of volume storage. Free services sleep after a few minutes of inactivity and wake when someone visits; if usage reaches the monthly allowance, they pause until the next billing cycle. Check Railway's [current Free plan details](https://docs.railway.com/pricing/free-plan) before deploying.
 
-You will need a VPS with a public IPv4 address, a domain name, and a GitHub account to transfer the project to the server. These services may cost money. Compare current prices before purchasing. You can first deploy using the VPS IP for a temporary check, but automatic HTTPS needs a domain pointed at the server.
+The app is already in the GitHub repository at <https://github.com/yashuagarwal786/Saathi>.
 
-### 1. Prepare the project on GitHub
+1. Sign in to Railway with GitHub and create a new project from the `yashuagarwal786/Saathi` repository.
+2. Wait for the first build and deployment to finish. Railway detects the root `Dockerfile`. Set the health check path to `/api/health` in the service's Deploy settings.
+3. In the service's Volumes settings, add a volume mounted at `/data`. The container stores SQLite at `/data/saathi.sqlite3`.
+4. In the service's Networking settings, choose **Generate Domain**. Open the resulting `*.up.railway.app` link; Railway provides HTTPS for the generated address.
 
-Create a **private** GitHub repository, then upload this project folder to it. Do not upload `.env`, database files, or `node_modules`. The `.gitignore` file excludes those local files. If you are new to GitHub, use GitHub Desktop: sign in, choose **File → Add Local Repository**, select this project folder, then publish it as a private repository.
+Railway deploys the `main` branch when new commits are pushed. The Docker Compose setup below remains available for local use or a VPS.
 
-### 2. Create a Linux VPS
+### VPS alternative
 
-In your hosting provider's website, create an Ubuntu Linux server and copy its public IPv4 address. Keep the server login details private. In the provider's firewall settings, allow inbound ports **22 (SSH), 80 (HTTP), and 443 (HTTPS)**.
-
-### 3. Point your domain at the server
-
-At the company where you bought the domain, open DNS settings and add an **A** record: host/name `@`, value the VPS IPv4 address. If you want `www.yourdomain.com` too, add another A record with host/name `www` and the same IP. DNS changes can take some time to spread.
-
-### 4. Start the app on the VPS
-
-Connect to the VPS using SSH (Windows PowerShell has an `ssh` command). Replace the example address and domain with your own:
-
-```powershell
-ssh YOUR_SERVER_USER@YOUR_SERVER_IP
-```
-
-Install Docker Engine and the Docker Compose plugin by following Docker's official Ubuntu instructions. Then, on the VPS, clone your GitHub repository, enter its project folder, and create the domain setting:
-
-```bash
-git clone YOUR_PRIVATE_REPOSITORY_URL scheme-saathi
-cd scheme-saathi
-echo 'SAATHI_DOMAIN=yourdomain.com' > .env
-docker compose up --build -d
-```
-
-For a **private** GitHub repository, GitHub may ask you to authenticate before cloning. If these commands feel unfamiliar, stop at this point and follow along one command at a time; do not paste the example values unchanged.
-
-When the containers finish building, open `https://yourdomain.com`. To see whether they are running, use `docker compose ps`. To view startup logs, use `docker compose logs -f`; press Ctrl+C to leave the log view. To stop the app, use `docker compose down`. This keeps the database volume. Do not use `docker compose down -v`, because that deletes the database volume.
-
-### 5. Update after changing the code
-
-After you upload a new version to GitHub, connect to the VPS, go to the `scheme-saathi` folder, and run:
-
-```bash
-git pull
-docker compose up --build -d
-```
-
-### Database backup
-
-The live SQLite file is inside the `saathi-data` Docker volume on the server. Back it up regularly and keep a copy somewhere separate from the VPS. A server or volume failure without a backup can lose saved sessions and reminders.
+The `docker-compose.yml` file runs the website, API, Caddy HTTPS proxy, and a persistent SQLite volume on one Linux VPS. This option needs a VPS, a domain pointed at its public IPv4 address, Docker Engine, and ports 22, 80, and 443 open in the provider firewall. On the VPS, clone the repository, create `.env` with `SAATHI_DOMAIN=yourdomain.com`, then run `docker compose up --build -d`. Keep regular backups of the `saathi-data` volume. `docker compose down` keeps that data; `docker compose down -v` deletes it.
 
 ## Run with Docker on your own computer
 
@@ -82,7 +47,7 @@ Install Docker Desktop and start it first. From this project folder, run:
 docker compose up --build -d
 ```
 
-Open <http://localhost/>. The frontend and API share the same website address, and SQLite is stored in the `saathi-data` volume. Check status with `docker compose ps`, read logs with `docker compose logs -f`, and stop with `docker compose down`. The named database volume is retained when you stop the app.
+Open <http://localhost/>. The frontend and API share the same website address, and SQLite is stored in the `saathi-data` volume. Check status with `docker compose ps`, read logs with `docker compose logs -f`, and stop with `docker compose down`. The named database volume is retained when you stop the app. For this local Compose setup, `.env` should contain `SAATHI_DOMAIN=:80` so the site opens over local HTTP.
 
 ## Working features
 

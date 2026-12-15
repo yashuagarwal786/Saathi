@@ -13,6 +13,7 @@ from typing import Any
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
+from fastapi.staticfiles import StaticFiles
 
 from .engine import evaluate_scheme, next_question
 
@@ -341,3 +342,10 @@ def verify_audit(session_id: str) -> dict[str, Any]:
             return {"valid": False, "checked": index, "reason": "entry hash does not match"}
         previous = digest
     return {"valid": True, "checked": len(rows), "message": "Audit chain verified."}
+
+
+# In the single-container cloud deployment, serve the built React app from FastAPI.
+# Local Vite and the Docker Compose Nginx setup serve the frontend separately.
+STATIC_DIR = Path(os.environ.get("SAATHI_STATIC_DIR", ROOT.parent / "static"))
+if STATIC_DIR.is_dir():
+    app.mount("/", StaticFiles(directory=STATIC_DIR, html=True), name="frontend")
