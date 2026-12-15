@@ -55,7 +55,7 @@ def evaluate_scheme(scheme: dict[str, Any], profile: dict[str, Any]) -> dict[str
     return {"scheme_id": scheme["id"], "status": result.status, "missing_fields": list(result.missing), "explanation": result.explanation, "citations": scheme["citations"]}
 
 
-def next_question(results: list[dict[str, Any]], profile: dict[str, Any]) -> str | None:
+def next_question(results: list[dict[str, Any]], profile: dict[str, Any], language: str = "en") -> str | None:
     """Greedy information gain: ask the missing field resolving most unknown schemes."""
     counts: dict[str, int] = {}
     for result in results:
@@ -80,4 +80,21 @@ def next_question(results: list[dict[str, Any]], profile: dict[str, Any]) -> str
         "child_studying": "Is the child currently enrolled in school? You can skip this.",
         "job_card": "Does your household have a job card under MGNREGA? You can skip this.",
     }
+    hindi_prompts = {
+        "has_land": "क्या सरकारी भूमि रिकॉर्ड के अनुसार आपके या आपके परिवार के पास खेती की ज़मीन है? आप इस प्रश्न को छोड़ सकते हैं।",
+        "institutional_landholder": "क्या ज़मीन किसी संस्था के नाम पर है? आप इस प्रश्न को छोड़ सकते हैं।",
+        "pmkisan_exclusion": "क्या आधिकारिक पीएम-किसान नियमों में बताई गई कोई अपवर्जन श्रेणी आपके किसान परिवार पर लागू होती है? उत्तर देने से पहले मैं उन श्रेणियों को समझा सकता हूँ।",
+        "girl_child_age": "बचत खाते के लिए लड़की की उम्र कितनी है? आप इस प्रश्न को छोड़ सकते हैं।",
+        "child_under_10": "क्या लड़की ने अपना 10वाँ जन्मदिन मना लिया है? आप इस प्रश्न को छोड़ सकते हैं।",
+        "location_state": "आप किस राज्य में रहते हैं? आप इस प्रश्न को छोड़ सकते हैं।",
+        "scheme_registry_match": "स्थानीय ई-मित्र या सीएससी से आधिकारिक लाभार्थी सूची जाँचने पर क्या उसमें आपका नाम दिखता है? हम यहाँ उस सूची तक पहुँच नहीं सकते। आप प्रश्न छोड़ सकते हैं।",
+        "unskilled_work_willing": "क्या आपके परिवार का कोई वयस्क मनरेगा के तहत अकुशल काम माँगना चाहेगा? आप इस प्रश्न को छोड़ सकते हैं।",
+        "has_bank_account": "क्या आपके पास सीधे लाभ भुगतान के लिए बैंक खाता है? आप इस प्रश्न को छोड़ सकते हैं।",
+        "is_woman": "क्या आवेदक महिला हैं? यह प्रश्न केवल संबंधित मातृत्व योजना देखने के लिए है; आप इसे छोड़ सकते हैं।",
+        "pregnancy_count": "क्या यह आपका पहला या दूसरा जीवित जन्म है? आप इस प्रश्न को छोड़ सकते हैं।",
+        "child_studying": "क्या बच्चा अभी स्कूल में पढ़ रहा है? आप इस प्रश्न को छोड़ सकते हैं।",
+        "job_card": "क्या आपके परिवार के पास मनरेगा का जॉब कार्ड है? आप इस प्रश्न को छोड़ सकते हैं।",
+    }
+    if language == "hi":
+        return hindi_prompts.get(field, "क्या आप इस जानकारी के बारे में थोड़ा बता सकते हैं? आप इस प्रश्न को छोड़ सकते हैं।")
     return prompts.get(field, f"Could you share a little about {field.replace('_', ' ')}? You can skip this.")

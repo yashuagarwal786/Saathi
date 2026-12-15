@@ -70,6 +70,7 @@ class NewSession(BaseModel):
 
 class MessageIn(BaseModel):
     text: str = Field(min_length=1, max_length=2000)
+    language: str | None = None
 
 
 class ConsentIn(BaseModel):
@@ -135,19 +136,19 @@ def extract_explicit_facts(text: str, facts: dict[str, Any], previous_question: 
     if yes or no:
         prior = previous_question.casefold()
         contextual = None
-        if "own cultivable agricultural land" in prior:
+        if "own cultivable agricultural land" in prior or "खेती की ज़मीन" in prior:
             contextual = "has_land"
-        elif "owned by an institution" in prior:
+        elif "owned by an institution" in prior or "किसी संस्था" in prior:
             contextual = "institutional_landholder"
-        elif "exclusion category" in prior:
+        elif "exclusion category" in prior or "अपवर्जन श्रेणी" in prior:
             contextual = "pmkisan_exclusion"
-        elif "beneficiary list" in prior:
+        elif "beneficiary list" in prior or "लाभार्थी सूची" in prior:
             contextual = "scheme_registry_match"
-        elif "unskilled manual work" in prior:
+        elif "unskilled manual work" in prior or "अकुशल काम" in prior:
             contextual = "unskilled_work_willing"
-        elif "reached her 10th birthday" in prior:
+        elif "reached her 10th birthday" in prior or "10वाँ जन्मदिन" in prior:
             contextual = "child_under_10"
-        elif "job card" in prior:
+        elif "job card" in prior or "जॉब कार्ड" in prior:
             contextual = "job_card"
         if contextual:
             updates[contextual] = (not yes) if contextual == "child_under_10" else yes
@@ -252,20 +253,30 @@ def send_message(session_id: str, data: MessageIn) -> dict[str, Any]:
     text = data.text.strip()
     if not text:
         raise HTTPException(422, "Please enter a message.")
-    language = "hi" if re.search(r"[\u0900-\u097f]", text) else "en"
+    detected_language = "hi" if re.search(r"[\u0900-\u097f]", text) else "en"
+    language = data.language.casefold() if data.language and data.language.casefold() in {"en", "hi"} else detected_language
     with connect() as conn:
-        session, profile = load_session(conn, session_id)
+        session, saved_profile = load_session(conn, session_id)
         conn.execute("UPDATE sessions SET language=? WHERE id=?", (language, session_id))
-        previous = conn.execute("SELECT text FROM messages WHERE session_id=? AND role='assistant' ORDER BY id DESC LIMIT 1", (session_id,)).fetchone()
         turn = conn.execute("INSERT INTO messages(session_id, role, text, created_at) VALUES(?,?,?,?)", (session_id, "user", text, now())).lastrowid
-        profile = extract_explicit_facts(text, profile, previous["text"] if previous else "")
+        history = conn.execute("SELECT role, text FROM messages WHERE session_id=? ORDER BY id", (session_id,)).fetchall()
+        profile = dict(saved_profile)
+        previous_question = ""
+        for message in history:
+            if message["role"] == "assistant":
+                previous_question = message["text"]
+                continue
+            profile = extract_explicit_facts(message["text"], profile, previous_question)
+            previous_question = ""
         for value in profile.values():
             if isinstance(value, dict) and value.get("turn_id") is None:
                 value["turn_id"] = turn
-        conn.execute("UPDATE profiles SET facts=? WHERE session_id=?", (canonical(profile), session_id))
+        consents = json.loads(session["consents"])
+        if consents.get("save_profile", False):
+            conn.execute("UPDATE profiles SET facts=? WHERE session_id=?", (canonical(profile), session_id))
         results = get_results(profile)
         candidates = recommended(results, text)
-        question = next_question(candidates, plain(profile))
+        question = next_question(candidates, plain(profile), language)
         audit(conn, session_id, "orchestrator", "discover_evaluate", {"query": text, "profile_fields": sorted(profile.keys())}, f"Evaluated {len(candidates)} relevant schemes using deterministic rules.")
         if question:
             reply = ("आपकी बात से कुछ योजनाएँ देखने को मिलीं। पात्रता तय करने के लिए यह जानकारी ज़रूरी है: " + question) if language == "hi" else ("I found a few schemes to explore. To check the published criteria, one useful question is: " + question)
