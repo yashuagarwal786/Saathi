@@ -1,0 +1,8 @@
+node_modules
+dist
+backend/.venv
+backend/__pycache__
+backend/saathi.sqlite3
+.env
+*.log
+.git

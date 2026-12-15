@@ -1,0 +1,7 @@
+node_modules/
+dist/
+.env
+*.log
+backend/*.sqlite3
+backend/__pycache__/
+*.pyc

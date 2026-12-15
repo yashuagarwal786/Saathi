@@ -1,0 +1,394 @@
+[
+  {
+    "id": "pm-kisan",
+    "name": {
+      "en": "PM-KISAN Samman Nidhi",
+      "hi": "पीएम-किसान सम्मान निधि"
+    },
+    "level": "central",
+    "state": null,
+    "benefit_summary": {
+      "en": "Income support of ₹6,000 a year, in three instalments, for qualifying farmer families.",
+      "hi": "पात्र किसान परिवारों के लिए सालाना ₹6,000 की आय सहायता, तीन किस्तों में।"
+    },
+    "benefit_value_weight": 1.0,
+    "application_url": "https://pmkisan.gov.in/",
+    "required_documents": [
+      "land_records",
+      "bank_passbook"
+    ],
+    "documents": [
+      "land_records",
+      "bank_passbook"
+    ],
+    "rules": {
+      "all": [
+        {
+          "field": "has_land",
+          "op": "==",
+          "value": true,
+          "source_span": "pmkisan_guidelines#3"
+        },
+        {
+          "field": "institutional_landholder",
+          "op": "==",
+          "value": false,
+          "source_span": "pmkisan_guidelines#4.1(a)"
+        },
+        {
+          "field": "pmkisan_exclusion",
+          "op": "==",
+          "value": false,
+          "source_span": "pmkisan_guidelines#4.1(b-f)"
+        }
+      ]
+    },
+    "citations": [
+      {
+        "id": "pmkisan_guidelines",
+        "field": "has_land",
+        "source_url": "https://pmkisan.gov.in/Documents/RevisedPM-KISANOperationalGuidelines%28English%29.pdf",
+        "quoted_span": "A landholder farmer’s family is defined as a family comprising of husband, wife and minor children who owns cultivable land as per land records of the concerned State/UT.",
+        "last_verified_at": "2026-12-14",
+        "quote_verified": true
+      },
+      {
+        "id": "pmkisan_guidelines",
+        "field": "institutional_landholder",
+        "source_url": "https://pmkisan.gov.in/Documents/RevisedPM-KISANOperationalGuidelines%28English%29.pdf",
+        "quoted_span": "All Institutional Land holders.",
+        "last_verified_at": "2026-12-14",
+        "quote_verified": true
+      },
+      {
+        "id": "pmkisan_guidelines",
+        "field": "pmkisan_exclusion",
+        "source_url": "https://pmkisan.gov.in/Documents/RevisedPM-KISANOperationalGuidelines%28English%29.pdf",
+        "quoted_span": "The following categories of beneficiaries of higher economic status shall not be eligible for benefit under the scheme.",
+        "last_verified_at": "2026-12-14",
+        "quote_verified": true
+      }
+    ]
+  },
+  {
+    "id": "pm-jay",
+    "name": {
+      "en": "Ayushman Bharat PM-JAY",
+      "hi": "आयुष्मान भारत पीएम-जय"
+    },
+    "level": "central",
+    "state": null,
+    "benefit_summary": {
+      "en": "Hospital cover of up to ₹5 lakh per entitled family per year, subject to scheme rules.",
+      "hi": "योजना के नियमों के अनुसार पात्र परिवार के लिए प्रति वर्ष ₹5 लाख तक अस्पताल उपचार कवर।"
+    },
+    "benefit_value_weight": 1.0,
+    "application_url": "https://pmjay.gov.in/",
+    "required_documents": [
+      "beneficiary_lookup",
+      "identity_proof"
+    ],
+    "documents": [
+      "beneficiary_lookup",
+      "identity_proof"
+    ],
+    "rules": {
+      "all": [
+        {
+          "field": "scheme_registry_match",
+          "op": "==",
+          "value": true,
+          "source_span": "nha_guidance#annex-vi"
+        }
+      ]
+    },
+    "citations": [
+      {
+        "id": "nha_guidance",
+        "field": "scheme_registry_match",
+        "source_url": "https://nha.gov.in/img/resources/1623-NHA-IEC-Guidelines-3-01-21.pdf",
+        "quoted_span": "Beneficiaries selected from Socio-Economic Caste Census 2011 data based on the select deprivation and occupational criteria in rural and urban population base respectively.",
+        "last_verified_at": "2026-12-14",
+        "quote_verified": true
+      }
+    ]
+  },
+  {
+    "id": "awas",
+    "name": {
+      "en": "PM Awas Yojana — Gramin",
+      "hi": "प्रधानमंत्री आवास योजना — ग्रामीण"
+    },
+    "level": "central",
+    "state": null,
+    "benefit_summary": {
+      "en": "Housing assistance for households selected under current rural scheme rules.",
+      "hi": "वर्तमान ग्रामीण योजना के नियमों के तहत चयनित परिवारों के लिए आवास सहायता।"
+    },
+    "benefit_value_weight": 0.8,
+    "application_url": "https://pmayg.nic.in/",
+    "required_documents": [
+      "household_verification",
+      "bank_passbook"
+    ],
+    "documents": [
+      "household_verification",
+      "bank_passbook"
+    ],
+    "rules": {
+      "all": [
+        {
+          "field": "scheme_registry_match",
+          "op": "==",
+          "value": true,
+          "source_span": "pmayg_portal#eligibility"
+        }
+      ]
+    },
+    "citations": [
+      {
+        "id": "pmayg_portal",
+        "field": "scheme_registry_match",
+        "source_url": "https://pmayg.nic.in/",
+        "quoted_span": null,
+        "last_verified_at": null,
+        "quote_verified": false
+      }
+    ]
+  },
+  {
+    "id": "sukanya",
+    "name": {
+      "en": "Sukanya Samriddhi Account",
+      "hi": "सुकन्या समृद्धि खाता"
+    },
+    "level": "central",
+    "state": null,
+    "benefit_summary": {
+      "en": "A government-backed small-savings account opened by a guardian for a girl child under ten.",
+      "hi": "दस वर्ष से कम उम्र की बालिका के नाम अभिभावक द्वारा खोला जाने वाला सरकारी बचत खाता।"
+    },
+    "benefit_value_weight": 0.6,
+    "application_url": "https://www.indiapost.gov.in/banking-services/savings",
+    "required_documents": [
+      "girl_birth_certificate",
+      "guardian_identity"
+    ],
+    "documents": [
+      "girl_birth_certificate",
+      "guardian_identity"
+    ],
+    "rules": {
+      "all": [
+        {
+          "field": "child_under_10",
+          "op": "==",
+          "value": true,
+          "source_span": "ssa_rules#3(1)"
+        }
+      ]
+    },
+    "citations": [
+      {
+        "id": "ssa_rules",
+        "field": "child_under_10",
+        "source_url": "https://www.indiapost.gov.in/VAS/DOP_PDFFiles/Savings%20Bank/Sukanya%20Samriddhi%20Account%20Scheme%202019%20English.pdf",
+        "quoted_span": "The account may be opened by one of the guardian in the name of a girl child, who has not attained the age of ten years as on the date of opening of the Account.",
+        "last_verified_at": "2026-12-14",
+        "quote_verified": true
+      }
+    ]
+  },
+  {
+    "id": "palanhar",
+    "name": {
+      "en": "Rajasthan Palanhar Yojana",
+      "hi": "राजस्थान पालनहार योजना"
+    },
+    "level": "state",
+    "state": "Rajasthan",
+    "benefit_summary": {
+      "en": "Family-based support for children who meet the Rajasthan scheme criteria.",
+      "hi": "राजस्थान योजना की शर्तें पूरी करने वाले बच्चों के लिए परिवार-आधारित सहायता।"
+    },
+    "benefit_value_weight": 0.7,
+    "application_url": "https://sje.rajasthan.gov.in/",
+    "required_documents": [
+      "child_documents",
+      "residence_proof"
+    ],
+    "documents": [
+      "child_documents",
+      "residence_proof"
+    ],
+    "rules": {
+      "all": [
+        {
+          "field": "location_state",
+          "op": "==",
+          "value": "Rajasthan",
+          "source_span": "rajasthan_sje#palanhar"
+        },
+        {
+          "field": "scheme_registry_match",
+          "op": "==",
+          "value": true,
+          "source_span": "rajasthan_sje#palanhar"
+        }
+      ]
+    },
+    "citations": [
+      {
+        "id": "rajasthan_sje",
+        "field": "location_state",
+        "source_url": "https://sje.rajasthan.gov.in/",
+        "quoted_span": null,
+        "last_verified_at": null,
+        "quote_verified": false
+      }
+    ]
+  },
+  {
+    "id": "nsap",
+    "name": {
+      "en": "National Social Assistance Programme",
+      "hi": "राष्ट्रीय सामाजिक सहायता कार्यक्रम"
+    },
+    "level": "central+state",
+    "state": null,
+    "benefit_summary": {
+      "en": "Social assistance pensions administered with state-level criteria and verification.",
+      "hi": "राज्य के नियमों और सत्यापन के साथ दी जाने वाली सामाजिक सहायता पेंशन।"
+    },
+    "benefit_value_weight": 0.8,
+    "application_url": "https://nsap.nic.in/",
+    "required_documents": [
+      "age_or_category_proof",
+      "residence_proof",
+      "bank_passbook"
+    ],
+    "documents": [
+      "age_or_category_proof",
+      "residence_proof",
+      "bank_passbook"
+    ],
+    "rules": {
+      "all": [
+        {
+          "field": "scheme_registry_match",
+          "op": "==",
+          "value": true,
+          "source_span": "nsap_guidelines#eligibility"
+        }
+      ]
+    },
+    "citations": [
+      {
+        "id": "nsap_guidelines",
+        "field": "scheme_registry_match",
+        "source_url": "https://nsap.nic.in/",
+        "quoted_span": null,
+        "last_verified_at": null,
+        "quote_verified": false
+      }
+    ]
+  },
+  {
+    "id": "mgnrega",
+    "name": {
+      "en": "Mahatma Gandhi National Rural Employment Guarantee Scheme",
+      "hi": "महात्मा गांधी राष्ट्रीय ग्रामीण रोजगार गारंटी योजना"
+    },
+    "level": "central",
+    "state": null,
+    "benefit_summary": {
+      "en": "A demand-driven rural employment guarantee. A job-card holder may request unskilled manual work under the Act.",
+      "hi": "मांग-आधारित ग्रामीण रोजगार गारंटी। जॉब कार्डधारक अधिनियम के तहत अकुशल काम मांग सकते हैं।"
+    },
+    "benefit_value_weight": 0.8,
+    "application_url": "https://nrega.nic.in/",
+    "required_documents": [
+      "job_card",
+      "residence_proof"
+    ],
+    "documents": [
+      "job_card",
+      "residence_proof"
+    ],
+    "rules": {
+      "all": [
+        {
+          "field": "area_type",
+          "op": "==",
+          "value": "rural",
+          "source_span": "mgnrega_act#section-3"
+        },
+        {
+          "field": "unskilled_work_willing",
+          "op": "==",
+          "value": true,
+          "source_span": "mgnrega_act#home"
+        }
+      ]
+    },
+    "citations": [
+      {
+        "id": "mgnrega_act",
+        "field": "area_type",
+        "source_url": "https://nrega.nic.in/index.html",
+        "quoted_span": "The vision of Mahatma Gandhi NREGA is to enhance the livelihood security of rural households across the country by providing at least 100 days of guaranteed wage employment in a financial year to every rural household whose adult members volunteer to do unskilled manual work.",
+        "last_verified_at": "2026-12-14",
+        "quote_verified": true
+      }
+    ]
+  },
+  {
+    "id": "pmmvy",
+    "name": {
+      "en": "Pradhan Mantri Matru Vandana Yojana",
+      "hi": "प्रधानमंत्री मातृ वंदना योजना"
+    },
+    "level": "central",
+    "state": null,
+    "benefit_summary": {
+      "en": "Maternity benefit for eligible pregnant and lactating women under current scheme conditions.",
+      "hi": "वर्तमान योजना की शर्तें पूरी करने वाली गर्भवती और स्तनपान कराने वाली महिलाओं के लिए मातृत्व सहायता।"
+    },
+    "benefit_value_weight": 0.7,
+    "application_url": "https://pmmvy.wcd.gov.in/",
+    "required_documents": [
+      "pregnancy_registration",
+      "bank_passbook"
+    ],
+    "documents": [
+      "pregnancy_registration",
+      "bank_passbook"
+    ],
+    "rules": {
+      "all": [
+        {
+          "field": "is_woman",
+          "op": "==",
+          "value": true,
+          "source_span": "pmmvy_portal#eligibility"
+        },
+        {
+          "field": "scheme_registry_match",
+          "op": "==",
+          "value": true,
+          "source_span": "pmmvy_portal#eligibility"
+        }
+      ]
+    },
+    "citations": [
+      {
+        "id": "pmmvy_portal",
+        "field": "is_woman",
+        "source_url": "https://pmmvy.wcd.gov.in/",
+        "quoted_span": null,
+        "last_verified_at": null,
+        "quote_verified": false
+      }
+    ]
+  }
+]
