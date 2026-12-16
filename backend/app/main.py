@@ -23,6 +23,62 @@ ROOT = Path(__file__).parent
 DB_PATH = Path(os.environ.get("SAATHI_DB", ROOT.parent / "saathi.sqlite3"))
 SCHEMES: list[dict[str, Any]] = json.loads((ROOT / "schemes.json").read_text(encoding="utf-8"))
 
+INDIAN_STATES: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("Andhra Pradesh", ("andhra pradesh", "आंध्र प्रदेश")),
+    ("Arunachal Pradesh", ("arunachal pradesh", "अरुणाचल प्रदेश")),
+    ("Assam", ("assam", "असम")),
+    ("Bihar", ("bihar", "बिहार")),
+    ("Chhattisgarh", ("chhattisgarh", "chattisgarh", "छत्तीसगढ़", "छत्तीसगढ़")),
+    ("Goa", ("goa", "गोवा")),
+    ("Gujarat", ("gujarat", "गुजरात")),
+    ("Haryana", ("haryana", "हरियाणा")),
+    ("Himachal Pradesh", ("himachal pradesh", "हिमाचल प्रदेश")),
+    ("Jharkhand", ("jharkhand", "झारखंड")),
+    ("Karnataka", ("karnataka", "कर्नाटक")),
+    ("Kerala", ("kerala", "केरल")),
+    ("Madhya Pradesh", ("madhya pradesh", "मध्य प्रदेश")),
+    ("Maharashtra", ("maharashtra", "महाराष्ट्र")),
+    ("Manipur", ("manipur", "मणिपुर")),
+    ("Meghalaya", ("meghalaya", "मेघालय")),
+    ("Mizoram", ("mizoram", "मिज़ोरम", "मिजोरम")),
+    ("Nagaland", ("nagaland", "नागालैंड")),
+    ("Odisha", ("odisha", "orissa", "ओडिशा")),
+    ("Punjab", ("punjab", "पंजाब")),
+    ("Rajasthan", ("rajasthan", "राजस्थान")),
+    ("Sikkim", ("sikkim", "सिक्किम")),
+    ("Tamil Nadu", ("tamil nadu", "तमिलनाडु")),
+    ("Telangana", ("telangana", "तेलंगाना")),
+    ("Tripura", ("tripura", "त्रिपुरा")),
+    ("Uttar Pradesh", ("uttar pradesh", "उत्तर प्रदेश")),
+    ("Uttarakhand", ("uttarakhand", "uttaranchal", "उत्तराखंड", "उत्तराखण्ड")),
+    ("West Bengal", ("west bengal", "पश्चिम बंगाल")),
+    ("Andaman and Nicobar Islands", ("andaman and nicobar islands", "अंडमान और निकोबार द्वीपसमूह")),
+    ("Chandigarh", ("chandigarh", "चंडीगढ़", "चंडीगढ़")),
+    ("Dadra and Nagar Haveli and Daman and Diu", ("dadra and nagar haveli and daman and diu", "दादरा और नगर हवेली और दमन और दीव")),
+    ("Delhi", ("delhi", "nct of delhi", "दिल्ली")),
+    ("Jammu and Kashmir", ("jammu and kashmir", "जम्मू और कश्मीर")),
+    ("Ladakh", ("ladakh", "लद्दाख")),
+    ("Lakshadweep", ("lakshadweep", "लक्षद्वीप")),
+    ("Puducherry", ("puducherry", "pondicherry", "पुदुचेरी")),
+)
+
+
+def match_indian_state(text: str) -> str | None:
+    """Return the last explicitly mentioned Indian state/UT in a string."""
+    found: list[tuple[int, str]] = []
+    for canonical_name, aliases in INDIAN_STATES:
+        for alias in aliases:
+            pattern = re.compile(rf"(?<!\w){re.escape(alias)}(?!\w)", re.IGNORECASE) if alias.isascii() else re.compile(re.escape(alias), re.IGNORECASE)
+            match = pattern.search(text)
+            if match:
+                found.append((match.start(), canonical_name))
+    return max(found, default=(0, None), key=lambda item: item[0])[1]
+
+
+def request_is_secure(request: Request) -> bool:
+    forwarded = request.headers.get("x-forwarded-proto", "").split(",", 1)[0].strip().casefold()
+    return request.url.scheme == "https" or forwarded == "https"
+
 app = FastAPI(title="Scheme Saathi API", version="1.0.0", description="A deterministic, source-linked benefit discovery MVP. This service does not grant or submit benefits.")
 app.add_middleware(CORSMiddleware, allow_origins=[origin for origin in os.environ.get("SAATHI_CORS_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173").split(",") if origin], allow_methods=["GET", "POST", "DELETE", "OPTIONS"], allow_headers=["*"])
 
@@ -162,7 +218,7 @@ def issue_auth_cookie(conn: sqlite3.Connection, response: Response, user_id: str
     )
     response.set_cookie(
         AUTH_COOKIE, token, max_age=int(AUTH_TTL.total_seconds()), httponly=True,
-        secure=request.url.scheme == "https", samesite="lax", path="/",
+        secure=request_is_secure(request), samesite="lax", path="/",
     )
 
 
@@ -173,14 +229,18 @@ def public_user(user: sqlite3.Row) -> dict[str, str]:
 def extract_explicit_facts(text: str, facts: dict[str, Any], previous_question: str = "") -> dict[str, Any]:
     """Small, quote-backed demo extractor; never infers income, caste or eligibility."""
     t = text.casefold()
+    prior = previous_question.casefold()
     updates: dict[str, Any] = {}
     quote = text[:240]
-    if any(word in t for word in ("rajasthan", "राजस्थान")):
-        updates["location_state"] = "Rajasthan"
-    elif any(word in t for word in ("gujarat", "गुजरात")):
-        updates["location_state"] = "Gujarat"
-    elif any(word in t for word in ("bihar", "बिहार")):
-        updates["location_state"] = "Bihar"
+    state_context = bool(re.search(r"\b(?:live|living|reside|resident|based)\b|\bmy state\b|\b(?:i am|i'm|we are|we're|my family is) from\b", t)) or any(
+        phrase in t for phrase in ("मेरा राज्य", "मेरे राज्य", "में रहता", "में रहती", "में रहते", "में रहने")
+    ) or "which state" in prior or "किस राज्य" in prior
+    mentioned_state = match_indian_state(text)
+    if mentioned_state and state_context:
+        updates["location_state"] = mentioned_state
+    elif mentioned_state and ("state" in prior or "राज्य" in prior):
+        # The chatbot often asks for the state first, so a one-word answer is explicit in context.
+        updates["location_state"] = mentioned_state
     if any(word in t for word in ("village", "rural", "गाँव", "गांव", "ग्रामीण")):
         updates["area_type"] = "rural"
     elif "urban" in t or "शहर" in t:
@@ -188,27 +248,43 @@ def extract_explicit_facts(text: str, facts: dict[str, Any], previous_question: 
     if any(word in t for word in ("farmer", "farming", "farm", "किसान", "खेती")):
         updates["intent"] = "agriculture"
     if any(word in t for word in ("health", "hospital", "medical", "स्वास्थ्य", "अस्पताल")):
-        updates["intents"] = list(set(facts.get("intents", []) + ["health"]))
+        updates["intents"] = sorted(set(facts.get("intents", []) + ["health"]))
     if any(word in t for word in ("school", "daughter", "girl child", "बेटी", "स्कूल")):
-        updates["intents"] = list(set(facts.get("intents", []) + ["education"]))
+        updates["intents"] = sorted(set(facts.get("intents", []) + ["education"]))
     if any(word in t for word in ("pension", "widow", "विधवा", "पेंशन")):
-        updates["intents"] = list(set(facts.get("intents", []) + ["social_security"]))
-    if re.search(r"\b(?:have|has|own|owns)\s+(?:a\s+|any\s+)?(?:piece of\s+)?land\b", t) or "जमीन है" in t:
-        updates["has_land"] = True
-    if any(phrase in t for phrase in ("no land", "do not own land", "don't own land", "जमीन नहीं")):
+        updates["intents"] = sorted(set(facts.get("intents", []) + ["social_security"]))
+    no_land = bool(re.search(
+        r"\b(?:no|without)\s+(?:(?:any|cultivable|agricultural|farm)\s+)*(?:land|farmland)\b|"
+        r"\b(?:have|own)\s+no\s+(?:(?:cultivable|agricultural|farm)\s+)*(?:land|farmland)\b|"
+        r"\b(?:do not|don't|does not|doesn't|did not|didn't)\s+(?:have|own)\s+(?:any\s+)?(?:(?:cultivable|agricultural|farm)\s+)*(?:land|farmland)\b",
+        t,
+    )) or any(phrase in t for phrase in ("जमीन नहीं", "ज़मीन नहीं", "भूमि नहीं", "खेत नहीं है"))
+    has_land = bool(re.search(r"\b(?:have|has|own|owns)\s+(?:a\s+|any\s+)?(?:piece of\s+)?(?:(?:cultivable|agricultural|farm)\s+)*(?:land|farmland)\b", t)) or any(
+        phrase in t for phrase in ("जमीन है", "ज़मीन है", "भूमि है", "खेत है")
+    )
+    if no_land:
         updates["has_land"] = False
+    elif has_land:
+        updates["has_land"] = True
     ages = re.search(r"\b(?:my (?:daughter|girl|child) is|girl child is|daughter is|child is)\s+(\d{1,2})\b", t)
     if not ages:
         ages = re.search(r"\b(?:girl|daughter|child)\s+(?:aged|age)\s*(\d{1,2})\b", t)
     if ages:
         updates["girl_child_age"] = int(ages.group(1))
         updates["child_under_10"] = int(ages.group(1)) < 10
-    if any(phrase in t for phrase in ("job card", "job-card", "जॉब कार्ड")):
-        updates["job_card"] = not any(phrase in t for phrase in ("no job card", "don't have job card", "do not have job card", "जॉब कार्ड नहीं"))
-    yes = bool(re.fullmatch(r"\s*(?:yes|yeah|yep|correct|true|हाँ|हां|जी|सही)\s*[.!]?\s*", t))
-    no = bool(re.fullmatch(r"\s*(?:no|nope|not|false|नहीं|ना|जी नहीं)\s*[.!]?\s*", t))
+    job_card_negative = bool(re.search(
+        r"\b(?:no|without)\s+(?:a\s+|any\s+)?job[- ]card\b|"
+        r"\b(?:do not|don't|does not|doesn't|did not|didn't)\s+(?:have|hold)\s+(?:a\s+|any\s+)?job[- ]card\b",
+        t,
+    )) or "जॉब कार्ड नहीं" in t
+    job_card_positive = bool(re.search(r"\b(?:have|has|hold|holds|possess)\s+(?:a\s+|the\s+|any\s+)?job[- ]card\b", t)) or "जॉब कार्ड है" in t
+    if job_card_negative:
+        updates["job_card"] = False
+    elif job_card_positive:
+        updates["job_card"] = True
+    yes = bool(re.match(r"^\s*(?:yes|yeah|yep|correct|true|हाँ|हां|जी|सही)(?:\b|[,!.]|$)", t))
+    no = bool(re.match(r"^\s*(?:no|nope|not|false|नहीं|ना|जी नहीं)(?:\b|[,!.]|$)", t))
     if yes or no:
-        prior = previous_question.casefold()
         contextual = None
         if "own cultivable agricultural land" in prior or "खेती की ज़मीन" in prior:
             contextual = "has_land"
@@ -224,15 +300,25 @@ def extract_explicit_facts(text: str, facts: dict[str, Any], previous_question: 
             contextual = "child_under_10"
         elif "job card" in prior or "जॉब कार्ड" in prior:
             contextual = "job_card"
+        elif "applicant a woman" in prior or "आवेदक महिला" in prior:
+            contextual = "is_woman"
         if contextual:
             updates[contextual] = (not yes) if contextual == "child_under_10" else yes
+    woman_negative = bool(re.search(r"\b(?:i am not|i'm not|not a|not an)\s+(?:a\s+)?(?:woman|female)\b", t)) or any(
+        phrase in t for phrase in ("महिला नहीं", "स्त्री नहीं", "औरत नहीं")
+    )
+    woman_positive = bool(re.search(r"\b(?:i am|i'm|applicant is)\s+(?:a\s+)?(?:woman|female)\b", t)) or any(
+        phrase in t for phrase in ("मैं महिला हूँ", "मैं महिला हूं", "मैं स्त्री हूँ", "मैं स्त्री हूं")
+    )
+    if woman_negative:
+        updates["is_woman"] = False
+    elif woman_positive:
+        updates["is_woman"] = True
     for key, value in updates.items():
         if key in ("intent", "intents"):
             facts[key] = value
         else:
             facts[key] = {"value": value, "source": "user_said", "quote": quote, "turn_id": None}
-    if "woman" in t or "i am a woman" in t or "मैं महिला" in t:
-        facts["is_woman"] = {"value": True, "source": "user_said", "quote": quote, "turn_id": None}
     return facts
 
 
@@ -422,7 +508,7 @@ def logout_account(request: Request, response: Response) -> dict[str, bool]:
         token_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
         with connect() as conn:
             conn.execute("DELETE FROM auth_sessions WHERE token_hash=?", (token_hash,))
-    response.delete_cookie(AUTH_COOKIE, path="/", httponly=True, secure=request.url.scheme == "https", samesite="lax")
+    response.delete_cookie(AUTH_COOKIE, path="/", httponly=True, secure=request_is_secure(request), samesite="lax")
     return {"ok": True}
 
 
@@ -469,13 +555,27 @@ def update_profile(session_id: str, data: ProfileIn, request: Request) -> dict[s
     allowed = {"has_land", "institutional_landholder", "pmkisan_exclusion", "child_under_10", "girl_child_age", "location_state", "area_type", "scheme_registry_match", "unskilled_work_willing", "job_card", "is_woman", "pregnancy_count", "has_bank_account"}
     if data.field not in allowed:
         raise HTTPException(400, "This field cannot be set by the prototype.")
-    if not data.field.endswith("_age") and data.field not in {"location_state", "area_type", "pregnancy_count"} and not isinstance(data.value, bool):
+    boolean_fields = {"has_land", "institutional_landholder", "pmkisan_exclusion", "child_under_10", "scheme_registry_match", "unskilled_work_willing", "job_card", "is_woman", "has_bank_account"}
+    if data.field in boolean_fields and type(data.value) is not bool:
         raise HTTPException(422, "Expected a yes/no answer for this field.")
+    if data.field == "girl_child_age" and (type(data.value) is not int or not 0 <= data.value <= 18):
+        raise HTTPException(422, "Age must be a whole number from 0 to 18.")
+    if data.field == "pregnancy_count" and (type(data.value) is not int or not 1 <= data.value <= 20):
+        raise HTTPException(422, "Birth count must be a whole number from 1 to 20.")
+    if data.field == "location_state" and (not isinstance(data.value, str) or not data.value.strip() or len(data.value) > 60):
+        raise HTTPException(422, "State must be a name up to 60 characters.")
+    if data.field == "area_type" and (not isinstance(data.value, str) or data.value not in {"rural", "urban"}):
+        raise HTTPException(422, "Area type must be rural or urban.")
+    value = data.value
+    if data.field == "location_state":
+        value = match_indian_state(value.strip()) or value.strip().title()
     with connect() as conn:
         session, profile = require_owned_session(conn, session_id, request)
         if not json.loads(session["consents"]).get("save_profile", False):
             raise HTTPException(403, detail={"code": "CONSENT_REQUIRED", "action": "save_profile", "message": "Ask for and record consent before saving profile changes."})
-        profile[data.field] = {"value": data.value, "source": "user_said", "quote": f"User explicitly answered {data.field}.", "turn_id": None}
+        profile[data.field] = {"value": value, "source": "user_said", "quote": f"User explicitly answered {data.field}.", "turn_id": None}
+        if data.field == "girl_child_age":
+            profile["child_under_10"] = {"value": value < 10, "source": "user_said", "quote": f"User stated the girl child is {value}.", "turn_id": None}
         conn.execute("UPDATE profiles SET facts=? WHERE session_id=?", (canonical(profile), session_id))
         audit(conn, session_id, "intake", "record_explicit_answer", {"field": data.field, "value": data.value}, f"Recorded an explicit answer for {data.field}.")
     return {"profile": profile, "results": get_results(profile)}

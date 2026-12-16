@@ -17,21 +17,6 @@ const starterMessages: Turn[] = [
   { role: 'saathi', text: 'Namaste. I’m Saathi — here to help you explore government schemes with clarity and care. What would you like a little help with today?', time: '09:41 AM', quickReplies: ['Help with education', 'Health and my family', 'I’m a farmer', 'Help for myself'] },
 ]
 const initialSteps: AgentStep[] = initialTrace.map(item => ({ ...item }))
-const stepsForMessage = (msg: string): AgentStep[] => {
-  const lower = msg.toLowerCase()
-  const wantsStudy = /stud|school|educat|daughter|child|education/.test(lower)
-  const wantsHealth = /health|medical|hospital|treatment|sick/.test(lower)
-  const wantsFarmer = /farm|kisan|land|crop|खेती|किसान/.test(lower)
-  const ids = wantsStudy ? ['sukanya'] : wantsHealth ? ['pm-jay'] : wantsFarmer ? ['pm-kisan', 'awas'] : ['nsp', 'palanhar', 'pm-kisan', 'pm-jay']
-  return [
-    { agent: 'INTAKE', message: `Noted your interest in ${wantsStudy ? 'education support' : wantsHealth ? 'healthcare' : wantsFarmer ? 'farmer support' : 'finding support'} as you described it.`, status: 'done' },
-    { agent: 'DISCOVERY', message: `Found ${ids.length === 1 ? 'a starting point' : `${ids.length} possible starting points`} in the sample scheme directory.`, status: 'done' },
-    { agent: 'ELIGIBILITY', message: 'A chat message does not confirm eligibility. More personal details and verified scheme rules are needed.', status: 'review' },
-    { agent: 'VERIFICATION', message: 'Official source links are available below; live source freshness has not been checked.', status: 'review' },
-    { agent: 'PLANNER', message: 'Showing common documents as preparation, not an official application checklist.', status: 'done' },
-  ]
-}
-
 function App() {
   const [route, setRoute] = useState<Route>('home')
   const [language, setLanguage] = useState<'EN' | 'HI'>('EN')
@@ -126,7 +111,6 @@ function App() {
   }
 
   async function activateAccount(user: Account) {
-    setAccount(user)
     let id = sessionStorage.getItem('saathi-session') || ''
     let stateData: { language?: string; consents?: { save_profile?: boolean }; messages?: Array<{ role: string; text: string; created_at: string }> } | null = null
     if (id) {
@@ -141,9 +125,11 @@ function App() {
       id = data.session_id
       if (data.language) setLanguage(data.language === 'hi' ? 'HI' : 'EN')
       const restored = await fetch(`/api/session/${id}/state`)
-      if (restored.ok) stateData = await restored.json()
+      if (!restored.ok) throw new Error('Signed in, but Saathi could not restore your conversation.')
+      stateData = await restored.json()
     }
     sessionStorage.setItem('saathi-session', id)
+    setAccount(user)
     setSessionId(id); setBackendReady(true)
     setProfileSaveConsent(Boolean(stateData?.consents?.save_profile))
     if (stateData?.language) setLanguage(stateData.language === 'hi' ? 'HI' : 'EN')
@@ -177,31 +163,18 @@ function App() {
     if (!clean || working) return
     if (!account) { setAuthOpen(true); setNotice('Create an account or sign in to start a saved conversation.'); return }
     if (!backendReady || !sessionId) { setNotice('Saathi is still connecting. Please try again in a moment.'); return }
-    if (backendReady && sessionId) {
-      setWorking(true)
-      setTurns(prev => [...prev, { role: 'you', text: clean, time: timeNow() }])
-      setInput('')
-      try {
-        const response = await fetch(`/api/session/${sessionId}/message`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text: clean }) })
-        if (!response.ok) throw new Error('The conversation could not be saved.')
-        const data = await response.json() as { reply: string; language: string; schemes: Array<{ id: string }>; results: Array<{ scheme_id: string; status: string; missing_fields: string[]; explanation: string }>; trace: AgentStep[]; next_question: string | null }
-        setLanguage(data.language === 'hi' ? 'HI' : 'EN')
-        setSteps(data.trace)
-        setTurns(prev => [...prev, { role: 'saathi', text: data.reply, time: timeNow(), schemeIds: data.schemes.map(s => s.id), statuses: Object.fromEntries(data.results.map(result => [result.scheme_id, result.status])), quickReplies: data.next_question ? undefined : ['Show me a plan', 'What documents are needed?', 'Ask me a question'] }])
-      } catch { setTurns(prev => [...prev, { role: 'saathi', text: 'I could not reach Saathi just now. Please try again in a moment.', time: timeNow() }]); setNotice('Could not connect to the Saathi demo service. Please try again.') }
-      finally { setWorking(false) }
-      return
-    }
-    const matches = stepsForMessage(clean)
-    const ids = /stud|school|educat|daughter|child|education/i.test(clean) ? ['sukanya'] : /health|medical|hospital|treatment|sick/i.test(clean) ? ['pm-jay'] : /farm|kisan|land|crop|खेती|किसान/i.test(clean) ? ['pm-kisan', 'awas'] : ['nsp', 'palanhar', 'pm-kisan', 'pm-jay']
-    const reply: Turn = {
-      role: 'saathi',
-      text: language === 'HI' ? 'समझ गई। आपकी बात के आधार पर ये कुछ योजनाएँ देखने लायक हो सकती हैं। यह पात्रता का फैसला नहीं है। सही जानकारी के लिए संबंधित सरकारी स्रोत देखें।' : 'Thank you for sharing that. I can help you explore a few schemes that may be relevant. This is a starting point, not an eligibility decision. We’ll need official rules and a little more about your situation to go further.',
-      time: timeNow(), schemeIds: ids,
-      quickReplies: ['Show me a plan', 'What documents are needed?', 'Ask me a question'],
-    }
-    setTurns(prev => [...prev, { role: 'you', text: clean, time: timeNow() }, reply])
-    setSteps(matches); setInput('')
+    setWorking(true)
+    setTurns(prev => [...prev, { role: 'you', text: clean, time: timeNow() }])
+    setInput('')
+    try {
+      const response = await fetch(`/api/session/${sessionId}/message`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text: clean }) })
+      if (!response.ok) throw new Error('The conversation could not be saved.')
+      const data = await response.json() as { reply: string; language: string; schemes: Array<{ id: string }>; results: Array<{ scheme_id: string; status: string; missing_fields: string[]; explanation: string }>; trace: AgentStep[]; next_question: string | null }
+      setLanguage(data.language === 'hi' ? 'HI' : 'EN')
+      setSteps(data.trace)
+      setTurns(prev => [...prev, { role: 'saathi', text: data.reply, time: timeNow(), schemeIds: data.schemes.map(s => s.id), statuses: Object.fromEntries(data.results.map(result => [result.scheme_id, result.status])), quickReplies: data.next_question ? undefined : ['Show me a plan', 'What documents are needed?', 'Ask me a question'] }])
+    } catch { setTurns(prev => [...prev, { role: 'saathi', text: 'I could not reach Saathi just now. Please try again in a moment.', time: timeNow() }]); setNotice('Could not connect to the Saathi demo service. Please try again.') }
+    finally { setWorking(false) }
   }
 
   function toggleMic() {
@@ -250,7 +223,8 @@ function App() {
     if (!account) { setAuthOpen(true); setNotice('Sign in to save a reminder to your account.'); return }
     if (!sessionId) { setNotice('Start a conversation before saving a reminder.'); return }
     try {
-      await fetch(`/api/session/${sessionId}/consent`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'create_reminder', granted: true }) })
+      const consent = await fetch(`/api/session/${sessionId}/consent`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'create_reminder', granted: true }) })
+      if (!consent.ok) throw new Error('Reminder consent could not be saved.')
       const response = await fetch(`/api/session/${sessionId}/reminders`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text: 'Check scheme documents with a local e-Mitra or CSC', when: 'in 7 days' }) })
       if (!response.ok) throw new Error('Reminder not saved')
       const data = await response.json() as { verified: string; status: string }

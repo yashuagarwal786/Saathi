@@ -11,7 +11,8 @@ Requirements: Node.js 22+, Python 3.11+, and PowerShell.
 
    ```powershell
    python -m pip install -r backend/requirements.txt
-   npm install
+   npm ci
+   npm run typecheck
    ```
 
 3. Start the app:

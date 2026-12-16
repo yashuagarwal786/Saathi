@@ -1,10 +1,10 @@
 FROM node:22-alpine AS frontend-build
 WORKDIR /web
-COPY package.json ./
-RUN npm install --no-audit --no-fund
+COPY package.json package-lock.json ./
+RUN npm ci --no-audit --no-fund
 COPY index.html vite.config.ts tsconfig.json ./
 COPY src ./src
-RUN npm run build
+RUN npm run typecheck && npm run build
 
 FROM python:3.12-slim AS app
 ENV PYTHONDONTWRITEBYTECODE=1 \
