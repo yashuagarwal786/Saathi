@@ -1,16 +1,18 @@
 from __future__ import annotations
 
 import hashlib
+import hmac
 import json
 import os
 import re
+import secrets
 import sqlite3
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 from fastapi.staticfiles import StaticFiles
@@ -23,6 +25,14 @@ SCHEMES: list[dict[str, Any]] = json.loads((ROOT / "schemes.json").read_text(enc
 
 app = FastAPI(title="Scheme Saathi API", version="1.0.0", description="A deterministic, source-linked benefit discovery MVP. This service does not grant or submit benefits.")
 app.add_middleware(CORSMiddleware, allow_origins=[origin for origin in os.environ.get("SAATHI_CORS_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173").split(",") if origin], allow_methods=["GET", "POST", "DELETE", "OPTIONS"], allow_headers=["*"])
+
+
+@app.middleware("http")
+async def prevent_private_api_caching(request: Request, call_next: Any) -> Response:
+    response = await call_next(request)
+    if request.url.path.startswith(("/api/auth", "/api/session", "/api/audit")):
+        response.headers["Cache-Control"] = "no-store"
+    return response
 
 
 def connect() -> sqlite3.Connection:
@@ -56,16 +66,32 @@ def startup() -> None:
     DB_PATH.parent.mkdir(parents=True, exist_ok=True)
     with connect() as conn:
         conn.executescript("""
-        CREATE TABLE IF NOT EXISTS sessions(id TEXT PRIMARY KEY, language TEXT NOT NULL DEFAULT 'en', created_at TEXT NOT NULL, consents TEXT NOT NULL DEFAULT '{}');
+        CREATE TABLE IF NOT EXISTS users(id TEXT PRIMARY KEY, username TEXT NOT NULL UNIQUE COLLATE NOCASE, password_salt TEXT NOT NULL, password_hash TEXT NOT NULL, created_at TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS auth_sessions(id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, token_hash TEXT NOT NULL UNIQUE, expires_at TEXT NOT NULL, created_at TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS sessions(id TEXT PRIMARY KEY, language TEXT NOT NULL DEFAULT 'en', created_at TEXT NOT NULL, consents TEXT NOT NULL DEFAULT '{}', user_id TEXT REFERENCES users(id) ON DELETE CASCADE);
         CREATE TABLE IF NOT EXISTS profiles(session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE, facts TEXT NOT NULL DEFAULT '{}');
         CREATE TABLE IF NOT EXISTS messages(id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE, role TEXT NOT NULL, text TEXT NOT NULL, created_at TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS audit(seq INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE, ts TEXT NOT NULL, agent TEXT NOT NULL, tool TEXT NOT NULL, input_hash TEXT NOT NULL, output_summary TEXT NOT NULL, prev_hash TEXT NOT NULL, hash TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS reminders(id TEXT PRIMARY KEY, session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE, text TEXT NOT NULL, when_at TEXT NOT NULL, verified INTEGER NOT NULL DEFAULT 0);
         """)
+        columns = {row["name"] for row in conn.execute("PRAGMA table_info(sessions)")}
+        if "user_id" not in columns:
+            conn.execute("ALTER TABLE sessions ADD COLUMN user_id TEXT REFERENCES users(id) ON DELETE CASCADE")
+        conn.execute("DELETE FROM auth_sessions WHERE expires_at<=?", (now(),))
 
 
 class NewSession(BaseModel):
     language: str = "en"
+
+
+class AccountIn(BaseModel):
+    username: str = Field(min_length=3, max_length=30, pattern=r"^[A-Za-z0-9_.-]+$")
+    password: str = Field(min_length=12, max_length=128)
+
+
+class LoginIn(BaseModel):
+    username: str = Field(min_length=3, max_length=30)
+    password: str = Field(min_length=1, max_length=128)
 
 
 class MessageIn(BaseModel):
@@ -94,6 +120,54 @@ def load_session(conn: sqlite3.Connection, session_id: str) -> tuple[sqlite3.Row
         raise HTTPException(404, "Session not found")
     row = conn.execute("SELECT facts FROM profiles WHERE session_id=?", (session_id,)).fetchone()
     return session, json.loads(row["facts"] if row else "{}")
+
+
+AUTH_COOKIE = "saathi_auth"
+AUTH_TTL = timedelta(days=30)
+PASSWORD_ITERATIONS = 310_000
+
+
+def password_hash(password: str, salt: bytes) -> str:
+    return hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, PASSWORD_ITERATIONS).hex()
+
+
+def authenticated_user(conn: sqlite3.Connection, request: Request) -> sqlite3.Row:
+    token = request.cookies.get(AUTH_COOKIE)
+    if not token:
+        raise HTTPException(401, "Please sign in to continue.")
+    token_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
+    row = conn.execute(
+        "SELECT users.id, users.username FROM auth_sessions JOIN users ON users.id=auth_sessions.user_id WHERE auth_sessions.token_hash=? AND auth_sessions.expires_at>?",
+        (token_hash, now()),
+    ).fetchone()
+    if not row:
+        raise HTTPException(401, "Your sign-in has expired. Please sign in again.")
+    return row
+
+
+def require_owned_session(conn: sqlite3.Connection, session_id: str, request: Request) -> tuple[sqlite3.Row, dict[str, Any]]:
+    user = authenticated_user(conn, request)
+    session, profile = load_session(conn, session_id)
+    if session["user_id"] != user["id"]:
+        raise HTTPException(404, "Conversation not found.")
+    return session, profile
+
+
+def issue_auth_cookie(conn: sqlite3.Connection, response: Response, user_id: str, request: Request) -> None:
+    token = secrets.token_urlsafe(32)
+    expires = datetime.now(timezone.utc) + AUTH_TTL
+    conn.execute(
+        "INSERT INTO auth_sessions(id,user_id,token_hash,expires_at,created_at) VALUES(?,?,?,?,?)",
+        (str(uuid.uuid4()), user_id, hashlib.sha256(token.encode("utf-8")).hexdigest(), expires.isoformat(), now()),
+    )
+    response.set_cookie(
+        AUTH_COOKIE, token, max_age=int(AUTH_TTL.total_seconds()), httponly=True,
+        secure=request.url.scheme == "https", samesite="lax", path="/",
+    )
+
+
+def public_user(user: sqlite3.Row) -> dict[str, str]:
+    return {"id": user["id"], "username": user["username"]}
 
 
 def extract_explicit_facts(text: str, facts: dict[str, Any], previous_question: str = "") -> dict[str, Any]:
@@ -302,10 +376,60 @@ def health() -> dict[str, str]:
     return {"status": "ok", "service": "scheme-saathi", "eligibility": "deterministic"}
 
 
-@app.delete("/api/session/{session_id}")
-def delete_session(session_id: str) -> Response:
+@app.post("/api/auth/register", status_code=201)
+def register_account(data: AccountIn, request: Request, response: Response) -> dict[str, Any]:
+    username = data.username.strip().lower()
+    salt = secrets.token_bytes(16)
+    user_id = str(uuid.uuid4())
     with connect() as conn:
-        load_session(conn, session_id)
+        try:
+            conn.execute(
+                "INSERT INTO users(id,username,password_salt,password_hash,created_at) VALUES(?,?,?,?,?)",
+                (user_id, username, salt.hex(), password_hash(data.password, salt), now()),
+            )
+        except sqlite3.IntegrityError as exc:
+            raise HTTPException(409, "That username is already in use.") from exc
+        user = conn.execute("SELECT id,username FROM users WHERE id=?", (user_id,)).fetchone()
+        issue_auth_cookie(conn, response, user_id, request)
+    return {"user": public_user(user)}
+
+
+@app.post("/api/auth/login")
+def login_account(data: LoginIn, request: Request, response: Response) -> dict[str, Any]:
+    username = data.username.strip().lower()
+    with connect() as conn:
+        row = conn.execute("SELECT id,username,password_salt,password_hash FROM users WHERE username=? COLLATE NOCASE", (username,)).fetchone()
+        salt = bytes.fromhex(row["password_salt"]) if row else b"saathi-invalid-login"
+        candidate = password_hash(data.password, salt)
+        valid = hmac.compare_digest(candidate, row["password_hash"] if row else "0" * 64)
+        if not valid:
+            raise HTTPException(401, "Username or password is incorrect.")
+        issue_auth_cookie(conn, response, row["id"], request)
+    return {"user": {"id": row["id"], "username": row["username"]}}
+
+
+@app.get("/api/auth/me")
+def who_am_i(request: Request) -> dict[str, Any]:
+    with connect() as conn:
+        user = authenticated_user(conn, request)
+    return {"user": public_user(user)}
+
+
+@app.post("/api/auth/logout")
+def logout_account(request: Request, response: Response) -> dict[str, bool]:
+    token = request.cookies.get(AUTH_COOKIE)
+    if token:
+        token_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
+        with connect() as conn:
+            conn.execute("DELETE FROM auth_sessions WHERE token_hash=?", (token_hash,))
+    response.delete_cookie(AUTH_COOKIE, path="/", httponly=True, secure=request.url.scheme == "https", samesite="lax")
+    return {"ok": True}
+
+
+@app.delete("/api/session/{session_id}")
+def delete_session(session_id: str, request: Request) -> Response:
+    with connect() as conn:
+        require_owned_session(conn, session_id, request)
         conn.execute("DELETE FROM sessions WHERE id=?", (session_id,))
     return Response(status_code=204)
 
@@ -316,20 +440,24 @@ def list_schemes(language: str = "en") -> dict[str, Any]:
 
 
 @app.post("/api/session")
-def create_session(data: NewSession) -> dict[str, str]:
+def create_session(data: NewSession, request: Request) -> dict[str, str]:
     session_id = str(uuid.uuid4())
     lang = "hi" if data.language.casefold().startswith("hi") else "en"
     with connect() as conn:
-        conn.execute("INSERT INTO sessions(id, language, created_at) VALUES(?,?,?)", (session_id, lang, now()))
+        user = authenticated_user(conn, request)
+        existing = conn.execute("SELECT id,language FROM sessions WHERE user_id=? ORDER BY created_at DESC LIMIT 1", (user["id"],)).fetchone()
+        if existing:
+            return {"session_id": existing["id"], "language": existing["language"]}
+        conn.execute("INSERT INTO sessions(id, language, created_at, user_id) VALUES(?,?,?,?)", (session_id, lang, now(), user["id"]))
         conn.execute("INSERT INTO profiles(session_id, facts) VALUES(?, '{}')", (session_id,))
         audit(conn, session_id, "intake", "create_session", {}, "New private discovery session created.")
     return {"session_id": session_id, "language": lang}
 
 
 @app.get("/api/session/{session_id}/state")
-def state(session_id: str) -> dict[str, Any]:
+def state(session_id: str, request: Request) -> dict[str, Any]:
     with connect() as conn:
-        session, profile = load_session(conn, session_id)
+        session, profile = require_owned_session(conn, session_id, request)
         messages = [dict(m) for m in conn.execute("SELECT role, text, created_at FROM messages WHERE session_id=? ORDER BY id", (session_id,))]
         consents = json.loads(session["consents"])
     results = get_results(profile)
@@ -337,14 +465,14 @@ def state(session_id: str) -> dict[str, Any]:
 
 
 @app.post("/api/session/{session_id}/profile")
-def update_profile(session_id: str, data: ProfileIn) -> dict[str, Any]:
+def update_profile(session_id: str, data: ProfileIn, request: Request) -> dict[str, Any]:
     allowed = {"has_land", "institutional_landholder", "pmkisan_exclusion", "child_under_10", "girl_child_age", "location_state", "area_type", "scheme_registry_match", "unskilled_work_willing", "job_card", "is_woman", "pregnancy_count", "has_bank_account"}
     if data.field not in allowed:
         raise HTTPException(400, "This field cannot be set by the prototype.")
     if not data.field.endswith("_age") and data.field not in {"location_state", "area_type", "pregnancy_count"} and not isinstance(data.value, bool):
         raise HTTPException(422, "Expected a yes/no answer for this field.")
     with connect() as conn:
-        session, profile = load_session(conn, session_id)
+        session, profile = require_owned_session(conn, session_id, request)
         if not json.loads(session["consents"]).get("save_profile", False):
             raise HTTPException(403, detail={"code": "CONSENT_REQUIRED", "action": "save_profile", "message": "Ask for and record consent before saving profile changes."})
         profile[data.field] = {"value": data.value, "source": "user_said", "quote": f"User explicitly answered {data.field}.", "turn_id": None}
@@ -354,14 +482,14 @@ def update_profile(session_id: str, data: ProfileIn) -> dict[str, Any]:
 
 
 @app.post("/api/session/{session_id}/message")
-def send_message(session_id: str, data: MessageIn) -> dict[str, Any]:
+def send_message(session_id: str, data: MessageIn, request: Request) -> dict[str, Any]:
     text = data.text.strip()
     if not text:
         raise HTTPException(422, "Please enter a message.")
     detected_language = "hi" if re.search(r"[\u0900-\u097f]", text) else "en"
     language = data.language.casefold() if data.language and data.language.casefold() in {"en", "hi"} else detected_language
     with connect() as conn:
-        session, saved_profile = load_session(conn, session_id)
+        session, saved_profile = require_owned_session(conn, session_id, request)
         conn.execute("UPDATE sessions SET language=? WHERE id=?", (language, session_id))
         turn = conn.execute("INSERT INTO messages(session_id, role, text, created_at) VALUES(?,?,?,?)", (session_id, "user", text, now())).lastrowid
         history = conn.execute("SELECT role, text FROM messages WHERE session_id=? ORDER BY id", (session_id,)).fetchall()
@@ -419,11 +547,11 @@ def send_message(session_id: str, data: MessageIn) -> dict[str, Any]:
 
 
 @app.post("/api/session/{session_id}/consent")
-def set_consent(session_id: str, data: ConsentIn) -> dict[str, Any]:
+def set_consent(session_id: str, data: ConsentIn, request: Request) -> dict[str, Any]:
     if data.action not in {"save_profile", "create_reminder", "submit_application_sim"}:
         raise HTTPException(400, "Unknown action.")
     with connect() as conn:
-        session, _ = load_session(conn, session_id)
+        session, _ = require_owned_session(conn, session_id, request)
         consents = json.loads(session["consents"])
         consents[data.action] = data.granted
         conn.execute("UPDATE sessions SET consents=? WHERE id=?", (canonical(consents), session_id))
@@ -432,10 +560,10 @@ def set_consent(session_id: str, data: ConsentIn) -> dict[str, Any]:
 
 
 @app.post("/api/session/{session_id}/reminders")
-def create_reminder(session_id: str, data: ReminderIn) -> dict[str, str]:
+def create_reminder(session_id: str, data: ReminderIn, request: Request) -> dict[str, str]:
     reminder_id = str(uuid.uuid4())
     with connect() as conn:
-        session, _ = load_session(conn, session_id)
+        session, _ = require_owned_session(conn, session_id, request)
         consents = json.loads(session["consents"])
         if not consents.get("create_reminder", False):
             raise HTTPException(403, detail={"code": "CONSENT_REQUIRED", "action": "create_reminder", "message": "Ask for and record consent before creating a reminder."})
@@ -448,17 +576,17 @@ def create_reminder(session_id: str, data: ReminderIn) -> dict[str, str]:
 
 
 @app.get("/api/audit/{session_id}")
-def audit_entries(session_id: str) -> dict[str, Any]:
+def audit_entries(session_id: str, request: Request) -> dict[str, Any]:
     with connect() as conn:
-        load_session(conn, session_id)
+        require_owned_session(conn, session_id, request)
         rows = [dict(row) for row in conn.execute("SELECT seq, ts, agent, tool, input_hash, output_summary, prev_hash, hash FROM audit WHERE session_id=? ORDER BY seq", (session_id,))]
     return {"session_id": session_id, "entries": rows}
 
 
 @app.get("/api/audit/verify/{session_id}")
-def verify_audit(session_id: str) -> dict[str, Any]:
+def verify_audit(session_id: str, request: Request) -> dict[str, Any]:
     with connect() as conn:
-        load_session(conn, session_id)
+        require_owned_session(conn, session_id, request)
         rows = [dict(row) for row in conn.execute("SELECT ts, session_id, agent, tool, input_hash, output_summary, prev_hash, hash FROM audit WHERE session_id=? ORDER BY seq", (session_id,))]
     previous = "0" * 64
     for index, row in enumerate(rows):

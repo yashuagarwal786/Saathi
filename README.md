@@ -62,6 +62,7 @@ Open <http://localhost/>. The frontend and API share the same website address, a
 ## API
 
 - `GET /api/health`, `GET /api/schemes`
+- `POST /api/auth/register`, `POST /api/auth/login`, `GET /api/auth/me`, `POST /api/auth/logout`
 - `POST /api/session`, `GET /api/session/{id}/state`, `POST /api/session/{id}/message`
 - `POST /api/session/{id}/profile`, `POST /api/session/{id}/consent`, `POST /api/session/{id}/reminders`
 - `GET /api/audit/{id}`, `GET /api/audit/verify/{id}`
@@ -69,7 +70,7 @@ Open <http://localhost/>. The frontend and API share the same website address, a
 
 ## Current limits
 
-Scheme rules and source excerpts are seed data, not a live verification service. Unknown fields remain `UNKNOWN`; a reported match or a seed-rule pass is not a government decision. The sample directory is not exhaustive. Voice depends on the browser’s Web Speech API. Reminders are stored in SQLite for demonstration and do not send notifications. Application packs, portal integrations, accounts and production audit immutability are not included. This MVP does not include user sign-in or access controls, so treat a public deployment as a demonstration and do not collect sensitive real-citizen information until those protections are added.
+Scheme rules and source excerpts are seed data, not a live verification service. Unknown fields remain `UNKNOWN`; a reported match or a seed-rule pass is not a government decision. The sample directory is not exhaustive. Voice depends on the browser’s Web Speech API. Reminders are stored in SQLite for demonstration and do not send notifications. Application packs, live portal integrations, password recovery, email verification and production audit immutability are not included. Username accounts isolate each person’s saved conversation; passwords are stored as salted hashes and browser sessions use HTTP-only cookies. This remains a demonstration using seed scheme data, so avoid sensitive real-citizen information.
 
 ## Technology
 
