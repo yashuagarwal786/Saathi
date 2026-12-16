@@ -171,21 +171,126 @@ def get_results(profile: dict[str, Any]) -> list[dict[str, Any]]:
     return [evaluate_scheme(scheme, facts) for scheme in SCHEMES]
 
 
-def recommended(results: list[dict[str, Any]], query: str) -> list[dict[str, Any]]:
+TOPIC_SCHEMES = {
+    "agriculture": {"pm-kisan", "mgnrega"},
+    "health": {"pm-jay"},
+    "education": {"sukanya", "palanhar"},
+    "social_security": {"nsap"},
+    "maternity": {"pmmvy"},
+    "housing": {"awas"},
+}
+SCHEME_TERMS = {
+    "pm-kisan": ("pm-kisan", "pm kisan", "kisan samman"),
+    "pm-jay": ("pm-jay", "pmjay", "ayushman", "आयुष्मान"),
+    "awas": ("awas yojana", "pmay-g", "pmayg", "ग्रामीण आवास"),
+    "sukanya": ("sukanya", "सुकन्या"),
+    "palanhar": ("palanhar", "पालनहार"),
+    "nsap": ("nsap", "old age pension", "widow pension", "वृद्धावस्था पेंशन"),
+    "mgnrega": ("mgnrega", "मनरेगा"),
+    "pmmvy": ("pmmvy", "matru vandana", "मातृ वंदना"),
+}
+TOPIC_TERMS = {
+    "agriculture": ("farmer", "farming", "farm", "kisan", "agriculture", "land", "किसान", "खेती", "ज़मीन", "जमीन"),
+    "health": ("health", "hospital", "medical", "स्वास्थ्य", "अस्पताल"),
+    "education": ("school", "school fee", "education", "daughter", "girl child", "child", "scholarship", "बेटी", "स्कूल", "पढ़ाई", "शिक्षा"),
+    "social_security": ("pension", "widow", "elderly", "पेंशन", "विधवा", "वृद्ध"),
+    "maternity": ("pregnan", "matern", "birth", "मातृत्व", "गर्भ"),
+    "housing": ("housing", "house", "home", "आवास", "घर"),
+}
+
+
+def topic_for(text: str) -> str | None:
+    t = text.casefold()
+    for topic, terms in TOPIC_TERMS.items():
+        if any(term in t for term in terms):
+            return topic
+    return None
+
+
+def recommended(results: list[dict[str, Any]], query: str, context: str = "") -> list[dict[str, Any]]:
+    """Keep the current topic for follow-up questions, unless the user names a new one."""
     t = query.casefold()
-    if any(k in t for k in ("farm", "farmer", "kisan", "land", "agriculture", "किसान", "खेती")):
-        ids = {"pm-kisan", "mgnrega"}
-    elif any(k in t for k in ("health", "hospital", "medical", "स्वास्थ्य", "अस्पताल")):
-        ids = {"pm-jay"}
-    elif any(k in t for k in ("school", "education", "daughter", "girl", "child", "बेटी", "स्कूल")):
-        ids = {"sukanya", "palanhar"}
-    elif any(k in t for k in ("pension", "widow", "age", "पेंशन", "विधवा")):
-        ids = {"nsap"}
-    elif any(k in t for k in ("pregnan", "matern", "birth", "मातृत्व", "गर्भ")):
-        ids = {"pmmvy"}
+    ids = {scheme_id for scheme_id, terms in SCHEME_TERMS.items() if any(term in t for term in terms)}
+    context_ids = {scheme_id for scheme_id, terms in SCHEME_TERMS.items() if any(term in context.casefold() for term in terms)}
+    topic = topic_for(query) or topic_for(context)
+    if ids:
+        selected = ids
+    elif context_ids:
+        selected = context_ids
+    elif topic:
+        selected = TOPIC_SCHEMES[topic]
     else:
-        ids = {"pm-kisan", "pm-jay", "awas", "nsap"}
-    return [r for r in results if r["scheme_id"] in ids]
+        selected = set()
+    return [r for r in results if r["scheme_id"] in selected]
+
+
+DOCUMENT_LABELS = {
+    "child_documents": "child identity, age, and schooling documents",
+    "residence_proof": "residence proof",
+    "girl_birth_certificate": "the girl child’s birth certificate",
+    "guardian_identity": "guardian identity proof",
+    "land_records": "land records",
+    "bank_passbook": "bank passbook or account details",
+    "beneficiary_lookup": "beneficiary or household eligibility check",
+    "identity_proof": "identity proof",
+    "household_verification": "household verification documents",
+    "age_or_category_proof": "age or category proof",
+    "job_card": "MGNREGA job card",
+    "pregnancy_registration": "pregnancy registration record",
+}
+HINDI_DOCUMENT_LABELS = {
+    "child_documents": "बच्चे की पहचान, उम्र और पढ़ाई के दस्तावेज़",
+    "residence_proof": "निवास प्रमाण",
+    "girl_birth_certificate": "लड़की का जन्म प्रमाणपत्र",
+    "guardian_identity": "अभिभावक का पहचान प्रमाण",
+    "land_records": "भूमि रिकॉर्ड",
+    "bank_passbook": "बैंक पासबुक या खाते का विवरण",
+    "beneficiary_lookup": "लाभार्थी या परिवार की पात्रता जाँच",
+    "identity_proof": "पहचान प्रमाण",
+    "household_verification": "परिवार सत्यापन के दस्तावेज़",
+    "age_or_category_proof": "उम्र या श्रेणी का प्रमाण",
+    "job_card": "मनरेगा जॉब कार्ड",
+    "pregnancy_registration": "गर्भावस्था पंजीकरण रिकॉर्ड",
+}
+
+
+def answer_question(query: str, language: str, schemes: list[dict[str, Any]]) -> str | None:
+    """Answer common informational follow-ups from the curated scheme records."""
+    t = query.casefold()
+    asks_documents = any(term in t for term in ("document", "paperwork", "papers", "what do i need", "दस्तावेज़", "दस्तावेज", "कागज़", "कागज"))
+    asks_application = any(term in t for term in ("apply", "application", "where do i", "how do i get", "आवेदन", "कहाँ से मिलेगा"))
+    asks_benefit = any(term in t for term in ("how much", "benefit", "amount", "कितना पैसा", "कितनी राशि", "क्या लाभ"))
+    if not (asks_documents or asks_application or asks_benefit):
+        return None
+    if not schemes:
+        return "किस योजना की जानकारी चाहिए? योजना का नाम बताइए।" if language == "hi" else "Which scheme do you mean? Tell me its name and I’ll look up its listed details."
+
+    if language == "hi":
+        parts = []
+        for scheme in schemes:
+            name = scheme["name"]["hi"]
+            if asks_documents:
+                labels = [HINDI_DOCUMENT_LABELS.get(doc, doc.replace("_", " ")) for doc in scheme.get("documents", [])]
+                parts.append(f"{name}: शुरुआती दस्तावेज़ सूची में {', '.join(labels) or 'विशिष्ट दस्तावेज़ सूची उपलब्ध नहीं'} शामिल हैं।")
+            if asks_application:
+                parts.append(f"{name} के आवेदन और ताज़ा निर्देश आधिकारिक पोर्टल पर देखें: {scheme.get('application_url', '')}")
+            if asks_benefit:
+                parts.append(f"{name}: {scheme['benefit_summary']['hi']}")
+        parts.append("यह शुरुआती जानकारी है; दस्तावेज़ और पात्रता आधिकारिक पोर्टल या ई-मित्र/CSC से ज़रूर जाँचें।")
+        return " ".join(parts)
+
+    parts = []
+    for scheme in schemes:
+        name = scheme["name"]["en"]
+        if asks_documents:
+            labels = [DOCUMENT_LABELS.get(doc, doc.replace("_", " ")) for doc in scheme.get("documents", [])]
+            parts.append(f"For {name}, the starter document list includes {', '.join(labels) or 'no specific documents in this demo'}.")
+        if asks_application:
+            parts.append(f"For {name}, check the official portal for the current application steps: {scheme.get('application_url', '')}")
+        if asks_benefit:
+            parts.append(f"{name}: {scheme['benefit_summary']['en']}")
+    parts.append("This is a starting guide. Confirm current documents and eligibility with the official portal or an e-Mitra/CSC.")
+    return " ".join(parts)
 
 
 def public_scheme(item: dict[str, Any], language: str = "en") -> dict[str, Any]:
@@ -275,15 +380,27 @@ def send_message(session_id: str, data: MessageIn) -> dict[str, Any]:
         if consents.get("save_profile", False):
             conn.execute("UPDATE profiles SET facts=? WHERE session_id=?", (canonical(profile), session_id))
         results = get_results(profile)
-        candidates = recommended(results, text)
+        prior_context = next((message["text"] for message in reversed(history[:-1]) if message["role"] == "user" and (topic_for(message["text"]) or any(any(term in message["text"].casefold() for term in terms) for terms in SCHEME_TERMS.values()))), "")
+        candidates = recommended(results, text, prior_context)
         question = next_question(candidates, plain(profile), language)
+        selected = {r["scheme_id"] for r in candidates}
+        relevant_schemes = [scheme for scheme in SCHEMES if scheme["id"] in selected]
+        direct_answer = answer_question(text, language, relevant_schemes)
         audit(conn, session_id, "orchestrator", "discover_evaluate", {"query": text, "profile_fields": sorted(profile.keys())}, f"Evaluated {len(candidates)} relevant schemes using deterministic rules.")
-        if question:
+        if direct_answer and question:
+            if language == "hi":
+                reply = f"{direct_answer} पात्रता को और स्पष्ट करने के लिए: {question}"
+            else:
+                reply = f"{direct_answer} To narrow down the published criteria: {question}"
+        elif direct_answer:
+            reply = direct_answer
+        elif question:
             reply = ("आपकी बात से कुछ योजनाएँ देखने को मिलीं। पात्रता तय करने के लिए यह जानकारी ज़रूरी है: " + question) if language == "hi" else ("I found a few schemes to explore. To check the published criteria, one useful question is: " + question)
+        elif not candidates:
+            reply = ("मैं स्वास्थ्य, पढ़ाई, किसान सहायता, आवास, पेंशन और मातृत्व सहायता की योजनाएँ खोजने में मदद कर सकता हूँ। आप किस विषय से शुरू करना चाहेंगे?") if language == "hi" else "I can help explore support for healthcare, education, farmers, housing, pensions, and maternity. Which would you like to start with?"
         else:
             reply = ("आपकी जानकारी के आधार पर संभावित योजनाएँ दिखाई गई हैं। यह सरकारी पात्रता का अंतिम निर्णय नहीं है।") if language == "hi" else "Here are schemes matching your stated interest. This is decision support, not an official eligibility decision."
         conn.execute("INSERT INTO messages(session_id, role, text, created_at) VALUES(?,?,?,?)", (session_id, "assistant", reply, now()))
-        selected = {r["scheme_id"] for r in candidates}
         scheme_data = [public_scheme(s, language) for s in SCHEMES if s["id"] in selected]
         chosen_results = candidates
     steps = [
