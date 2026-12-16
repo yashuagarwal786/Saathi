@@ -18,10 +18,12 @@ from pydantic import BaseModel, Field
 from fastapi.staticfiles import StaticFiles
 
 from .engine import evaluate_scheme, next_question
+from .assistant import respond as respond_with_ai
 
 ROOT = Path(__file__).parent
 DB_PATH = Path(os.environ.get("SAATHI_DB", ROOT.parent / "saathi.sqlite3"))
 SCHEMES: list[dict[str, Any]] = json.loads((ROOT / "schemes.json").read_text(encoding="utf-8"))
+AI_SESSION_DAILY_LIMIT = 30
 
 INDIAN_STATES: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("Andhra Pradesh", ("andhra pradesh", "आंध्र प्रदेश")),
@@ -129,6 +131,7 @@ def startup() -> None:
         CREATE TABLE IF NOT EXISTS messages(id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE, role TEXT NOT NULL, text TEXT NOT NULL, created_at TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS audit(seq INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE, ts TEXT NOT NULL, agent TEXT NOT NULL, tool TEXT NOT NULL, input_hash TEXT NOT NULL, output_summary TEXT NOT NULL, prev_hash TEXT NOT NULL, hash TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS reminders(id TEXT PRIMARY KEY, session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE, text TEXT NOT NULL, when_at TEXT NOT NULL, verified INTEGER NOT NULL DEFAULT 0);
+        CREATE TABLE IF NOT EXISTS ai_usage(id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE, created_at TEXT NOT NULL);
         """)
         columns = {row["name"] for row in conn.execute("PRAGMA table_info(sessions)")}
         if "user_id" not in columns:
@@ -454,12 +457,13 @@ def answer_question(query: str, language: str, schemes: list[dict[str, Any]]) ->
 
 
 def public_scheme(item: dict[str, Any], language: str = "en") -> dict[str, Any]:
-    return {**item, "name": item["name"].get(language, item["name"]["en"]), "benefit_summary": item["benefit_summary"].get(language, item["benefit_summary"]["en"]), "citations": [{**c, "verified_quote": c.get("quote_verified", False)} for c in item["citations"]]}
+    verified = all(c.get("quote_verified", False) for c in item["citations"])
+    return {**item, "source_status": "reviewed" if verified else "needs_review", "name": item["name"].get(language, item["name"]["en"]), "benefit_summary": item["benefit_summary"].get(language, item["benefit_summary"]["en"]), "citations": [{**c, "verified_quote": c.get("quote_verified", False)} for c in item["citations"]]}
 
 
 @app.get("/api/health")
-def health() -> dict[str, str]:
-    return {"status": "ok", "service": "scheme-saathi", "eligibility": "deterministic"}
+def health() -> dict[str, Any]:
+    return {"status": "ok", "service": "scheme-saathi", "eligibility": "deterministic", "ai_available": bool(os.environ.get("OPENAI_API_KEY", "").strip())}
 
 
 @app.post("/api/auth/register", status_code=201)
@@ -614,41 +618,84 @@ def send_message(session_id: str, data: MessageIn, request: Request) -> dict[str
         selected = {r["scheme_id"] for r in candidates}
         relevant_schemes = [scheme for scheme in SCHEMES if scheme["id"] in selected]
         direct_answer = answer_question(text, language, relevant_schemes)
+        conn.commit()
+        ai_trace: list[dict[str, str]] = []
+        ai_mode = False
+        ai_latency_ms = 0
+        ai_tool_count = 0
+        ai_enabled = consents.get("ai_assistance", False) and bool(os.environ.get("OPENAI_API_KEY", "").strip())
+        if ai_enabled:
+            cutoff = (datetime.now(timezone.utc) - timedelta(hours=24)).isoformat()
+            recent_ai_calls = conn.execute("SELECT COUNT(*) AS total FROM ai_usage WHERE session_id=? AND created_at>=?", (session_id, cutoff)).fetchone()["total"]
+            ai_enabled = recent_ai_calls < AI_SESSION_DAILY_LIMIT
+        if ai_enabled:
+            def search_tool(query: str) -> dict[str, Any]:
+                q = query.casefold()
+                scored = []
+                for item in SCHEMES:
+                    haystack = " ".join([item["id"], item["name"]["en"], item["name"]["hi"], item["benefit_summary"]["en"], *item.get("documents", [])]).casefold()
+                    score = sum(1 for token in re.findall(r"[\w\u0900-\u097f]+", q) if len(token) > 2 and token in haystack)
+                    if score:
+                        scored.append((score, item))
+                selected_items = [item for _, item in sorted(scored, key=lambda pair: pair[0], reverse=True)[:4]] or relevant_schemes[:4]
+                return {"schemes": [{"id": item["id"], "name": item["name"][language], "summary": item["benefit_summary"][language], "official_url": item["application_url"], "source_status": "reviewed" if all(c.get("quote_verified", False) for c in item["citations"]) else "needs_review"} for item in selected_items]}
+
+            by_id = {item["id"]: item for item in SCHEMES}
+            def evaluation_tool(scheme_id: str) -> dict[str, Any]:
+                item = by_id.get(scheme_id)
+                if not item:
+                    return {"error": "Unknown scheme id."}
+                result = evaluate_scheme(item, plain(profile))
+                return {"scheme": item["name"][language], "eligibility": result["status"], "missing_facts": result["missing_fields"], "explanation": result["explanation"], "source_status": "reviewed" if all(c.get("quote_verified", False) for c in item["citations"]) else "needs_review", "official_url": item["application_url"]}
+            def checklist_tool(scheme_id: str) -> dict[str, Any]:
+                item = by_id.get(scheme_id)
+                if not item:
+                    return {"error": "Unknown scheme id."}
+                return {"scheme": item["name"][language], "starter_documents": item.get("documents", []), "official_url": item["application_url"], "source_status": "reviewed" if all(c.get("quote_verified", False) for c in item["citations"]) else "needs_review"}
+            history_for_ai = [{"role": row["role"], "text": row["text"]} for row in history]
+            ai_reply, ai_trace, ai_tool_count, ai_latency_ms = respond_with_ai(history_for_ai, search_schemes=search_tool, evaluate_eligibility=evaluation_tool, get_document_checklist=checklist_tool)
+            if ai_reply:
+                reply = ai_reply
+                ai_mode = True
+                conn.execute("INSERT INTO ai_usage(session_id, created_at) VALUES(?,?)", (session_id, now()))
         audit(conn, session_id, "orchestrator", "discover_evaluate", {"query": text, "profile_fields": sorted(profile.keys())}, f"Evaluated {len(candidates)} relevant schemes using deterministic rules.")
-        if direct_answer and question:
-            if language == "hi":
-                reply = f"{direct_answer} पात्रता को और स्पष्ट करने के लिए: {question}"
+        if not ai_mode:
+            if direct_answer and question:
+                if language == "hi":
+                    reply = f"{direct_answer} पात्रता को और स्पष्ट करने के लिए: {question}"
+                else:
+                    reply = f"{direct_answer} To narrow down the published criteria: {question}"
+            elif direct_answer:
+                reply = direct_answer
+            elif question:
+                reply = ("आपकी बात से कुछ योजनाएँ देखने को मिलीं। पात्रता तय करने के लिए यह जानकारी ज़रूरी है: " + question) if language == "hi" else ("I found a few schemes to explore. To check the published criteria, one useful question is: " + question)
+            elif not candidates:
+                reply = ("मैं स्वास्थ्य, पढ़ाई, किसान सहायता, आवास, पेंशन और मातृत्व सहायता की योजनाएँ खोजने में मदद कर सकता हूँ। आप किस विषय से शुरू करना चाहेंगे?") if language == "hi" else "I can help explore support for healthcare, education, farmers, housing, pensions, and maternity. Which would you like to start with?"
             else:
-                reply = f"{direct_answer} To narrow down the published criteria: {question}"
-        elif direct_answer:
-            reply = direct_answer
-        elif question:
-            reply = ("आपकी बात से कुछ योजनाएँ देखने को मिलीं। पात्रता तय करने के लिए यह जानकारी ज़रूरी है: " + question) if language == "hi" else ("I found a few schemes to explore. To check the published criteria, one useful question is: " + question)
-        elif not candidates:
-            reply = ("मैं स्वास्थ्य, पढ़ाई, किसान सहायता, आवास, पेंशन और मातृत्व सहायता की योजनाएँ खोजने में मदद कर सकता हूँ। आप किस विषय से शुरू करना चाहेंगे?") if language == "hi" else "I can help explore support for healthcare, education, farmers, housing, pensions, and maternity. Which would you like to start with?"
-        else:
-            reply = ("आपकी जानकारी के आधार पर संभावित योजनाएँ दिखाई गई हैं। यह सरकारी पात्रता का अंतिम निर्णय नहीं है।") if language == "hi" else "Here are schemes matching your stated interest. This is decision support, not an official eligibility decision."
+                reply = ("आपकी जानकारी के आधार पर संभावित योजनाएँ दिखाई गई हैं। यह सरकारी पात्रता का अंतिम निर्णय नहीं है।") if language == "hi" else "Here are schemes matching your stated interest. This is decision support, not an official eligibility decision."
         conn.execute("INSERT INTO messages(session_id, role, text, created_at) VALUES(?,?,?,?)", (session_id, "assistant", reply, now()))
+        audit(conn, session_id, "assistant", "response_mode", {"mode": "ai" if ai_mode else "rules", "tool_calls": ai_tool_count, "latency_ms": ai_latency_ms}, f"Completed a {'consented AI-assisted' if ai_mode else 'rules-based'} response.")
         scheme_data = [public_scheme(s, language) for s in SCHEMES if s["id"] in selected]
         chosen_results = candidates
     steps = [
         {"agent": "INTAKE", "status": "done", "message": "Recorded only facts stated in your message."},
         {"agent": "DISCOVERY", "status": "done", "message": f"Found {len(scheme_data)} relevant sample schemes."},
         {"agent": "ELIGIBILITY", "status": "done", "message": "Evaluated structured rules; missing facts remain UNKNOWN."},
+    ] + ([{"agent": "ASSISTANT", "status": "done", "message": f"Consent-based AI response completed; {ai_tool_count} read-only tool call(s) in {ai_latency_ms} ms."}] + ai_trace if ai_mode else [
         {"agent": "VERIFICATION", "status": "review", "message": "Official sources are linked. Live page freshness has not been checked."},
         {"agent": "PLANNER", "status": "done", "message": "Shared documents are grouped as an initial guide, not an application checklist."},
-    ]
+    ])
     docs: dict[str, set[str]] = {}
     for s in scheme_data:
         for d in s["documents"]:
             docs.setdefault(d, set()).add(s["name"])
     plan = [{"document": d.replace("_", " ").title(), "unlocks": sorted(names), "where": "Confirm with the scheme portal or your local e-Mitra / CSC; details and fees vary."} for d, names in sorted(docs.items(), key=lambda item: (-len(item[1]), item[0]))]
-    return {"reply": reply, "language": language, "profile": profile, "schemes": scheme_data, "results": chosen_results, "next_question": question, "trace": steps, "plan": plan, "notice": "Results are based on seed rules and user-stated facts. They are not approval or an official record check."}
+    return {"reply": reply, "language": language, "mode": "ai" if ai_mode else "rules", "profile": profile, "schemes": scheme_data, "results": chosen_results, "next_question": question, "trace": steps, "plan": plan, "notice": "Results are based on seed rules and user-stated facts. They are not approval or an official record check."}
 
 
 @app.post("/api/session/{session_id}/consent")
 def set_consent(session_id: str, data: ConsentIn, request: Request) -> dict[str, Any]:
-    if data.action not in {"save_profile", "create_reminder", "submit_application_sim"}:
+    if data.action not in {"save_profile", "create_reminder", "submit_application_sim", "ai_assistance"}:
         raise HTTPException(400, "Unknown action.")
     with connect() as conn:
         session, _ = require_owned_session(conn, session_id, request)

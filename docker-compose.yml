@@ -7,6 +7,8 @@ services:
     environment:
       SAATHI_DB: /data/saathi.sqlite3
       SAATHI_CORS_ORIGINS: http://localhost,http://127.0.0.1
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      OPENAI_MODEL: ${OPENAI_MODEL:-gpt-6.3-astra}
     volumes:
       - saathi-data:/data
     expose:

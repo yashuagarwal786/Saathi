@@ -32,7 +32,8 @@ The app is already in the GitHub repository at <https://github.com/yashuagarwal7
 1. Sign in to Railway with GitHub and create a new project from the `yashuagarwal786/Saathi` repository.
 2. Wait for the first build and deployment to finish. Railway detects the root `Dockerfile`. Set the health check path to `/api/health` in the service's Deploy settings.
 3. In the service's Volumes settings, add a volume mounted at `/data`. The container stores SQLite at `/data/saathi.sqlite3`.
-4. In the service's Networking settings, choose **Generate Domain**. Open the resulting `*.up.railway.app` link; Railway provides HTTPS for the generated address.
+4. (Optional) In the service's Variables settings, add `OPENAI_API_KEY` from your OpenAI API dashboard and `OPENAI_MODEL=gpt-6.3-astra`. Keep the key in Railway's secret variables; never commit it. The chat remains rules based when no key is set. Each person must separately opt in before their recent messages are sent to the configured AI provider.
+5. In the service's Networking settings, choose **Generate Domain**. Open the resulting `*.up.railway.app` link; Railway provides HTTPS for the generated address.
 
 Railway deploys the `main` branch when new commits are pushed. The Docker Compose setup below remains available for local use or a VPS.
 
@@ -54,11 +55,13 @@ Open <http://localhost/>. The frontend and API share the same website address, a
 
 - Eight seed scheme records, with official source links and rule citations where an official rule excerpt has been reviewed.
 - Deterministic rule evaluation and missing-field tracking; no LLM is used to decide eligibility.
+- Optional explicit-consent AI replies with three read-only tools (scheme search, deterministic eligibility lookup and document checklist); redacts common identifiers and safely falls back to rules based chat if the model is unavailable. AI use is capped at 30 responses per session in a rolling 24-hour period.
+- Per-scheme source review labels and a clear AI data-sharing choice; model calls never submit applications or alter a profile.
 - Quote-backed, explicitly stated profile facts; simple Hindi/English intake and a greedy question chosen from missing criteria.
 - Source-linked responses, an agent trace, and a grouped document preparation guide.
 - Local SQLite session and reminder storage. Creating a simulated reminder requires consent and verifies it by reading it back.
 - SHA-256 hash-chained audit records with an API endpoint to verify the chain.
-- Browser speech input and speech output when supported, three-dimensional artwork, responsive layouts and reduced-motion support.
+- Browser speech input and speech output when supported, three-dimensional artwork, responsive layouts, scroll transitions, reduced-motion support and a saved dark theme.
 
 ## API
 
@@ -71,8 +74,8 @@ Open <http://localhost/>. The frontend and API share the same website address, a
 
 ## Current limits
 
-Scheme rules and source excerpts are seed data, not a live verification service. Unknown fields remain `UNKNOWN`; a reported match or a seed-rule pass is not a government decision. The sample directory is not exhaustive. Voice depends on the browser’s Web Speech API. Reminders are stored in SQLite for demonstration and do not send notifications. Application packs, live portal integrations, password recovery, email verification and production audit immutability are not included. Username accounts isolate each person’s saved conversation; passwords are stored as salted hashes and browser sessions use HTTP-only cookies. This remains a demonstration using seed scheme data, so avoid sensitive real-citizen information.
+Scheme rules and source excerpts are seed data, not a live verification service. Unknown fields remain `UNKNOWN`; a reported match or a seed-rule pass is not a government decision. The sample directory is not exhaustive. Voice depends on the browser’s Web Speech API. Reminders are stored in SQLite for demonstration and do not send notifications. Application packs, live portal integrations, password recovery, email verification and production audit immutability are not included. Username accounts isolate each person’s saved conversation; passwords are stored as salted hashes and browser sessions use HTTP-only cookies. If AI is enabled, recent chat history is sent only after that person opts in; the provider's data handling and API billing apply. This remains a demonstration using seed scheme data, so avoid sensitive real-citizen information.
 
 ## Technology
 
-React, TypeScript, Vite, Tailwind CSS, Three.js / React Three Fiber, Framer Motion, FastAPI, Pydantic and SQLite. Eligibility evaluation and question selection are implemented in `backend/app/engine.py`.
+React, TypeScript, Vite, Tailwind CSS, Three.js / React Three Fiber, Framer Motion, FastAPI, Pydantic and SQLite. Optional OpenAI Responses API tool calling is isolated in `backend/app/assistant.py`. Eligibility evaluation and next-question selection remain in `backend/app/engine.py`; the model cannot override them. The small curated dataset uses lexical retrieval; a vector database or agent framework would add overhead before source coverage grows.
