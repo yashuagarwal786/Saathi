@@ -57,6 +57,8 @@ Open <http://localhost/>. The frontend and API share the same website address, a
 - Deterministic rule evaluation and missing-field tracking; no LLM is used to decide eligibility.
 - Optional explicit-consent AI replies with three read-only tools (scheme search, deterministic eligibility lookup and document checklist); redacts common identifiers and safely falls back to rules based chat if the model is unavailable. AI use is capped at 30 responses per session in a rolling 24-hour period.
 - Per-scheme source review labels and a clear AI data-sharing choice; model calls never submit applications or alter a profile.
+- Draft rules stay `UNKNOWN` until each criterion has a recent reviewed citation. Benefit figures and document lists need their own claim-specific citations and remain hidden until reviewed.
+- New chat messages have common email, phone, ID, and long-number patterns redacted before persistence. Existing stored messages are not rewritten automatically.
 - Quote-backed, explicitly stated profile facts; simple Hindi/English intake and a greedy question chosen from missing criteria.
 - Source-linked responses, an agent trace, and a grouped document preparation guide.
 - Local SQLite session and reminder storage. Creating a simulated reminder requires consent and verifies it by reading it back.

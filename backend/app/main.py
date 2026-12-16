@@ -18,7 +18,7 @@ from pydantic import BaseModel, Field
 from fastapi.staticfiles import StaticFiles
 
 from .engine import evaluate_scheme, next_question
-from .assistant import respond as respond_with_ai
+from .assistant import redact_identifiers, respond as respond_with_ai
 
 ROOT = Path(__file__).parent
 DB_PATH = Path(os.environ.get("SAATHI_DB", ROOT.parent / "saathi.sqlite3"))
@@ -331,7 +331,7 @@ def plain(profile: dict[str, Any]) -> dict[str, Any]:
 
 def get_results(profile: dict[str, Any]) -> list[dict[str, Any]]:
     facts = plain(profile)
-    return [evaluate_scheme(scheme, facts) for scheme in SCHEMES]
+    return [evaluate_scheme_record(scheme, facts) for scheme in SCHEMES]
 
 
 TOPIC_SCHEMES = {
@@ -433,12 +433,11 @@ def answer_question(query: str, language: str, schemes: list[dict[str, Any]]) ->
         for scheme in schemes:
             name = scheme["name"]["hi"]
             if asks_documents:
-                labels = [HINDI_DOCUMENT_LABELS.get(doc, doc.replace("_", " ")) for doc in scheme.get("documents", [])]
-                parts.append(f"{name}: शुरुआती दस्तावेज़ सूची में {', '.join(labels) or 'विशिष्ट दस्तावेज़ सूची उपलब्ध नहीं'} शामिल हैं।")
+                parts.append(f"{name}: दस्तावेज़ सूची की अलग स्रोत-जाँच बाकी है। आधिकारिक निर्देश देखें: {scheme.get('application_url', '')}")
             if asks_application:
                 parts.append(f"{name} के आवेदन और ताज़ा निर्देश आधिकारिक पोर्टल पर देखें: {scheme.get('application_url', '')}")
             if asks_benefit:
-                parts.append(f"{name}: {scheme['benefit_summary']['hi']}")
+                parts.append(f"{name}: लाभ राशि की अलग स्रोत-जाँच बाकी है। आधिकारिक जानकारी देखें: {scheme.get('application_url', '')}")
         parts.append("यह शुरुआती जानकारी है; दस्तावेज़ और पात्रता आधिकारिक पोर्टल या ई-मित्र/CSC से ज़रूर जाँचें।")
         return " ".join(parts)
 
@@ -446,19 +445,82 @@ def answer_question(query: str, language: str, schemes: list[dict[str, Any]]) ->
     for scheme in schemes:
         name = scheme["name"]["en"]
         if asks_documents:
-            labels = [DOCUMENT_LABELS.get(doc, doc.replace("_", " ")) for doc in scheme.get("documents", [])]
-            parts.append(f"For {name}, the starter document list includes {', '.join(labels) or 'no specific documents in this demo'}.")
+            parts.append(f"For {name}, the document list still needs its own source review. Check the official instructions: {scheme.get('application_url', '')}")
         if asks_application:
             parts.append(f"For {name}, check the official portal for the current application steps: {scheme.get('application_url', '')}")
         if asks_benefit:
-            parts.append(f"{name}: {scheme['benefit_summary']['en']}")
+            parts.append(f"For {name}, benefit details need their own source review. Check the official information: {scheme.get('application_url', '')}")
     parts.append("This is a starting guide. Confirm current documents and eligibility with the official portal or an e-Mitra/CSC.")
     return " ".join(parts)
 
 
+def rule_evidence(node: dict[str, Any]) -> list[tuple[str, str | None]]:
+    if "field" in node:
+        return [(node["field"], node.get("source_span"))]
+    return [evidence for key in ("all", "any") for child in node.get(key, []) for evidence in rule_evidence(child)]
+
+
+def scheme_data_status(item: dict[str, Any]) -> str:
+    """Only expose rules as verified when each criterion has recent reviewed evidence."""
+    citations = item.get("citations", [])
+    if not citations:
+        return "DRAFT"
+    by_field = {citation.get("field"): citation for citation in citations if citation.get("field")}
+    for field, span in rule_evidence(item.get("rules", {})):
+        citation = by_field.get(field)
+        if not citation or not citation.get("quote_verified") or not citation.get("source_url") or not citation.get("quoted_span"):
+            return "DRAFT"
+        try:
+            verified_at = datetime.fromisoformat(citation["last_verified_at"]).date()
+        except (KeyError, TypeError, ValueError):
+            return "DRAFT"
+        if (datetime.now(timezone.utc).date() - verified_at).days > 90:
+            return "DRAFT"
+        if span and not span.startswith(f"{citation.get('id')}#"):
+            return "DRAFT"
+    return "VERIFIED"
+
+
+def claim_data_status(item: dict[str, Any], claim_type: str) -> str:
+    """Rule citations cannot be reused as evidence for benefits or document lists."""
+    citations = [c for c in item.get("citations", []) if c.get("claim_type") == claim_type]
+    if not citations:
+        return "DRAFT"
+    today = datetime.now(timezone.utc).date()
+    for citation in citations:
+        try:
+            verified_at = datetime.fromisoformat(citation["last_verified_at"]).date()
+        except (KeyError, TypeError, ValueError):
+            return "DRAFT"
+        if not citation.get("quote_verified") or not citation.get("source_url") or not citation.get("quoted_span") or (today - verified_at).days > 90:
+            return "DRAFT"
+    return "VERIFIED"
+
+
+def evaluate_scheme_record(item: dict[str, Any], facts: dict[str, Any]) -> dict[str, Any]:
+    result = evaluate_scheme(item, facts)
+    status = scheme_data_status(item)
+    result["data_status"] = status
+    if status == "DRAFT":
+        result["status"] = "UNKNOWN"
+        result["missing_fields"] = []
+        result["explanation"] = "The scheme's rule sources need human review; this demo cannot assess the rules yet."
+    evidence_by_field = {field: span for field, span in rule_evidence(item.get("rules", {}))}
+    result["citations"] = [{**c, "source_span": c.get("source_span") or evidence_by_field.get(c.get("field")), "verified_quote": c.get("quote_verified", False)} for c in item.get("citations", [])]
+    return result
+
+
 def public_scheme(item: dict[str, Any], language: str = "en") -> dict[str, Any]:
-    verified = all(c.get("quote_verified", False) for c in item["citations"])
-    return {**item, "source_status": "reviewed" if verified else "needs_review", "name": item["name"].get(language, item["name"]["en"]), "benefit_summary": item["benefit_summary"].get(language, item["benefit_summary"]["en"]), "citations": [{**c, "verified_quote": c.get("quote_verified", False)} for c in item["citations"]]}
+    evidence_by_field = {field: span for field, span in rule_evidence(item.get("rules", {}))}
+    citations = [{**c, "source_span": c.get("source_span") or evidence_by_field.get(c.get("field")), "verified_quote": c.get("quote_verified", False)} for c in item["citations"]]
+    status = scheme_data_status(item)
+    benefit_status = claim_data_status(item, "benefit")
+    document_status = claim_data_status(item, "documents")
+    public = {**item, "data_status": status, "benefit_status": benefit_status, "document_status": document_status, "source_status": "reviewed" if status == "VERIFIED" else "needs_review", "name": item["name"].get(language, item["name"]["en"]), "benefit_summary": item["benefit_summary"].get(language, item["benefit_summary"]["en"]) if benefit_status == "VERIFIED" else ("लाभ की जानकारी समीक्षा में है।" if language == "hi" else "Benefit details are awaiting a claim-specific source review."), "citations": citations}
+    if document_status == "DRAFT":
+        public["documents"] = []
+        public["required_documents"] = []
+    return public
 
 
 @app.get("/api/health")
@@ -587,7 +649,7 @@ def update_profile(session_id: str, data: ProfileIn, request: Request) -> dict[s
 
 @app.post("/api/session/{session_id}/message")
 def send_message(session_id: str, data: MessageIn, request: Request) -> dict[str, Any]:
-    text = data.text.strip()
+    text = redact_identifiers(data.text.strip())
     if not text:
         raise HTTPException(422, "Please enter a message.")
     detected_language = "hi" if re.search(r"[\u0900-\u097f]", text) else "en"
@@ -617,7 +679,13 @@ def send_message(session_id: str, data: MessageIn, request: Request) -> dict[str
         question = next_question(candidates, plain(profile), language)
         selected = {r["scheme_id"] for r in candidates}
         relevant_schemes = [scheme for scheme in SCHEMES if scheme["id"] in selected]
-        direct_answer = answer_question(text, language, relevant_schemes)
+        reviewed_schemes = [scheme for scheme in relevant_schemes if scheme_data_status(scheme) == "VERIFIED"]
+        direct_answer = answer_question(text, language, reviewed_schemes)
+        if relevant_schemes and not reviewed_schemes and direct_answer:
+            if language == "hi":
+                direct_answer = "इस योजना की जानकारी अभी स्रोत समीक्षा में है। कृपया आधिकारिक पेज पर ताज़ा नियम देखें: " + " ".join(scheme["application_url"] for scheme in relevant_schemes)
+            else:
+                direct_answer = "This scheme record still needs source review. Please check its official page for current rules: " + " ".join(scheme["application_url"] for scheme in relevant_schemes)
         conn.commit()
         ai_trace: list[dict[str, str]] = []
         ai_mode = False
@@ -638,20 +706,21 @@ def send_message(session_id: str, data: MessageIn, request: Request) -> dict[str
                     if score:
                         scored.append((score, item))
                 selected_items = [item for _, item in sorted(scored, key=lambda pair: pair[0], reverse=True)[:4]] or relevant_schemes[:4]
-                return {"schemes": [{"id": item["id"], "name": item["name"][language], "summary": item["benefit_summary"][language], "official_url": item["application_url"], "source_status": "reviewed" if all(c.get("quote_verified", False) for c in item["citations"]) else "needs_review"} for item in selected_items]}
+                return {"schemes": [{"id": item["id"], "name": item["name"][language], "summary": public_scheme(item, language)["benefit_summary"], "official_url": item["application_url"], "data_status": scheme_data_status(item), "citations": public_scheme(item, language)["citations"]} for item in selected_items]}
 
             by_id = {item["id"]: item for item in SCHEMES}
             def evaluation_tool(scheme_id: str) -> dict[str, Any]:
                 item = by_id.get(scheme_id)
                 if not item:
                     return {"error": "Unknown scheme id."}
-                result = evaluate_scheme(item, plain(profile))
-                return {"scheme": item["name"][language], "eligibility": result["status"], "missing_facts": result["missing_fields"], "explanation": result["explanation"], "source_status": "reviewed" if all(c.get("quote_verified", False) for c in item["citations"]) else "needs_review", "official_url": item["application_url"]}
+                result = evaluate_scheme_record(item, plain(profile))
+                return {"scheme": item["name"][language], "eligibility": result["status"], "data_status": result["data_status"], "missing_facts": result["missing_fields"], "explanation": result["explanation"], "citations": result["citations"], "official_url": item["application_url"]}
             def checklist_tool(scheme_id: str) -> dict[str, Any]:
                 item = by_id.get(scheme_id)
                 if not item:
                     return {"error": "Unknown scheme id."}
-                return {"scheme": item["name"][language], "starter_documents": item.get("documents", []), "official_url": item["application_url"], "source_status": "reviewed" if all(c.get("quote_verified", False) for c in item["citations"]) else "needs_review"}
+                public = public_scheme(item, language)
+                return {"scheme": item["name"][language], "starter_documents": public["documents"], "data_status": public["data_status"], "document_status": public["document_status"], "official_url": item["application_url"], "citations": public["citations"]}
             history_for_ai = [{"role": row["role"], "text": row["text"]} for row in history]
             ai_reply, ai_trace, ai_tool_count, ai_latency_ms = respond_with_ai(history_for_ai, search_schemes=search_tool, evaluate_eligibility=evaluation_tool, get_document_checklist=checklist_tool)
             if ai_reply:
@@ -687,6 +756,8 @@ def send_message(session_id: str, data: MessageIn, request: Request) -> dict[str
     ])
     docs: dict[str, set[str]] = {}
     for s in scheme_data:
+        if s.get("data_status") != "VERIFIED":
+            continue
         for d in s["documents"]:
             docs.setdefault(d, set()).add(s["name"])
     plan = [{"document": d.replace("_", " ").title(), "unlocks": sorted(names), "where": "Confirm with the scheme portal or your local e-Mitra / CSC; details and fees vary."} for d, names in sorted(docs.items(), key=lambda item: (-len(item[1]), item[0]))]
